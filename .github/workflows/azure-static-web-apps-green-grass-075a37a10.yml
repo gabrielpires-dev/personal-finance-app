@@ -15,23 +15,54 @@ jobs:
     runs-on: ubuntu-latest
     name: Build and Deploy Job
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           submodules: true
           lfs: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install and build frontend
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+          test -f dist/staticwebapp.config.json
+          ls -la dist
+
       - name: Build And Deploy
         id: builddeploy
         uses: Azure/static-web-apps-deploy@v1
         with:
           azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_GREEN_GRASS_075A37A10 }}
-          repo_token: ${{ secrets.GITHUB_TOKEN }} # Used for Github integrations (i.e. PR comments)
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
           action: "upload"
-          ###### Repository/Build Configurations - These values can be configured to match your app requirements. ######
-          # For more information regarding Static Web App workflow configurations, please visit: https://aka.ms/swaworkflowconfig
-          app_location: "/"
+          app_location: "dist"
           api_location: "api"
-          output_location: "dist"
-          ###### End of Repository/Build Configurations ######
+          output_location: ""
+          skip_app_build: true
+
+      - name: Smoke check production
+        if: github.event_name == 'push'
+        run: |
+          set -e
+          url="https://green-grass-075a37a105.azurestaticapps.net/"
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /tmp/swa-body.html -w "%{http_code}" "$url" || true)
+            echo "Attempt $i → HTTP $code"
+            if [ "$code" = "200" ]; then
+              grep -q '<div id="root">' /tmp/swa-body.html
+              echo "Production is serving the app."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Production still not serving index.html:"
+          head -c 500 /tmp/swa-body.html || true
+          exit 1
 
   close_pull_request_job:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'

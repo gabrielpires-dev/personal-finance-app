@@ -4,7 +4,7 @@
     "exclude": ["/api/*", "/assets/*", "/*.{css,js,json,ico,png,jpg,jpeg,webp,svg,webmanifest,txt}"]
   },
   "platform": {
-    "apiRuntime": "node:20"
+    "apiRuntime": "node:22"
   },
   "mimeTypes": {
     ".webmanifest": "application/manifest+json",
