@@ -31,24 +31,16 @@ jobs:
           npm run build
           test -f dist/index.html
           test -f dist/staticwebapp.config.json
-          echo "=== dist tree ==="
           find dist -maxdepth 2 -type f | sort
-          echo "=== index.html head ==="
-          head -n 20 dist/index.html
 
-      - name: Build And Deploy
-        id: builddeploy
-        uses: Azure/static-web-apps-deploy@v1
-        with:
-          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_GREEN_GRASS_075A37A10 }}
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          action: "upload"
-          app_location: "dist"
-          api_location: "api"
-          output_location: ""
-          skip_app_build: true
-          skip_api_build: true
-          verbose: true
+      - name: Deploy with Static Web Apps CLI
+        if: github.event_name == 'push'
+        run: |
+          npx -y @azure/static-web-apps-cli@2 deploy ./dist \
+            --api-location ./api \
+            --deployment-token "${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_GREEN_GRASS_075A37A10 }}" \
+            --env production \
+            --verbose
 
       - name: Smoke check production
         if: github.event_name == 'push'
