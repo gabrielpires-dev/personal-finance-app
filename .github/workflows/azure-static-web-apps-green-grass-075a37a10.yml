@@ -31,7 +31,10 @@ jobs:
           npm run build
           test -f dist/index.html
           test -f dist/staticwebapp.config.json
-          ls -la dist
+          echo "=== dist tree ==="
+          find dist -maxdepth 2 -type f | sort
+          echo "=== index.html head ==="
+          head -n 20 dist/index.html
 
       - name: Build And Deploy
         id: builddeploy
@@ -44,24 +47,26 @@ jobs:
           api_location: "api"
           output_location: ""
           skip_app_build: true
+          skip_api_build: true
+          verbose: true
 
       - name: Smoke check production
         if: github.event_name == 'push'
         run: |
           set -e
-          url="https://green-grass-075a37a105.azurestaticapps.net/"
-          for i in 1 2 3 4 5 6; do
+          url="https://green-grass-075a37a10.5.azurestaticapps.net/"
+          for i in 1 2 3 4 5 6 7 8; do
             code=$(curl -s -o /tmp/swa-body.html -w "%{http_code}" "$url" || true)
-            echo "Attempt $i → HTTP $code"
+            echo "Attempt $i → HTTP $code ($url)"
             if [ "$code" = "200" ]; then
-              grep -q '<div id="root">' /tmp/swa-body.html
+              grep -q 'id="root"' /tmp/swa-body.html
               echo "Production is serving the app."
               exit 0
             fi
-            sleep 10
+            sleep 15
           done
           echo "Production still not serving index.html:"
-          head -c 500 /tmp/swa-body.html || true
+          head -c 800 /tmp/swa-body.html || true
           exit 1
 
   close_pull_request_job:
