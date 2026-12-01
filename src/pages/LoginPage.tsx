@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { login } from '@/auth/api'
 import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
+import profilePhoto from '@/assets/profile.jpg'
 
 export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
   const [username, setUsername] = useState('')
@@ -27,7 +28,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
     <main className="mx-auto flex min-h-dvh max-w-md items-center px-4 py-10">
       <form onSubmit={(event) => void onSubmit(event)} className="w-full rounded-3xl border border-border bg-card p-6 shadow-sm">
         <div className="mb-6 flex items-center gap-3">
-          <img src="/profile.jpg" alt="" className="h-12 w-12 rounded-full object-cover" />
+          <img src={profilePhoto} alt="" className="h-12 w-12 rounded-full object-cover" />
           <div>
             <h1 className="text-2xl font-semibold">Personal Finance</h1>
             <p className="text-sm text-muted-foreground">Entre para abrir os lançamentos do servidor.</p>

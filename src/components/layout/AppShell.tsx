@@ -5,6 +5,7 @@ import { CompetenceSwitcher } from '@/components/finance/CompetenceSwitcher'
 import { isCompetence } from '@/domain/dates'
 import { useFinance } from '@/state/FinanceContext'
 import { cn } from '@/lib/cn'
+import profilePhoto from '@/assets/profile.jpg'
 
 const links = [
   { to: '/', label: 'Início', icon: LayoutDashboard },
@@ -47,7 +48,7 @@ export function AppShell() {
       </a>
       <aside className="hidden border-r border-border bg-card md:flex md:min-h-dvh md:flex-col md:px-4 md:py-6">
         <div className="flex items-center gap-3 px-2">
-          <img src="/profile.jpg" alt="" className="h-11 w-11 rounded-full object-cover" />
+          <img src={profilePhoto} alt="" className="h-11 w-11 rounded-full object-cover" />
           <div>
             <p className="font-semibold">Personal Finance</p>
             <p className="text-xs text-muted-foreground">Arquivo no servidor</p>
@@ -119,7 +120,7 @@ export function AppShell() {
               </button>
               <span className="font-semibold">Finanças</span>
             </div>
-            <img src="/profile.jpg" alt="Perfil" className="h-9 w-9 rounded-full object-cover" />
+            <img src={profilePhoto} alt="Perfil" className="h-9 w-9 rounded-full object-cover" />
           </div>
           {menuOpen ? (
             <nav className="grid gap-1 px-4 pb-3" aria-label="Cadastros">
