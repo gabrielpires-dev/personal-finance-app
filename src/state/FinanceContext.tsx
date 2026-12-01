@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { usesFirebase } from '@/auth/firebase'
 import { currentCompetence, isCompetence } from '@/domain/dates'
 import type { FinanceSnapshot } from '@/db/finance-repository'
 import * as finance from '@/db/finance-repository'
@@ -96,6 +97,8 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   async function mutate<T>(action: () => Promise<T>, success?: string) {
     setError(null)
     const result = await action()
+    // Garante que a UI reflete o que ficou no servidor, não só a memória da aba.
+    if (usesFirebase()) await finance.refreshFromServer()
     setSnapshot(await finance.loadFinance(competence))
     if (success) setNotice(success)
     return result

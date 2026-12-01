@@ -64,33 +64,68 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   }
 
   async add(row: T) {
-    this.list().push(copy(row))
-    await this.touch()
+    const rows = this.list()
+    rows.push(copy(row))
+    try {
+      await this.touch()
+    } catch (error) {
+      this.rows = rows.filter((item) => item.id !== row.id)
+      throw error
+    }
   }
 
   async bulkAdd(rows: T[]) {
-    this.list().push(...(rows ?? []).map(copy))
-    await this.touch()
+    const incoming = (rows ?? []).map(copy)
+    if (!incoming.length) return
+    const ids = new Set(incoming.map((item) => item.id))
+    this.list().push(...incoming)
+    try {
+      await this.touch()
+    } catch (error) {
+      this.rows = this.list().filter((item) => !ids.has(item.id))
+      throw error
+    }
   }
 
   async update(id: string, patch: Partial<T>) {
     const row = this.list().find((item) => item.id === id)
     if (!row) return
+    const previous = copy(row)
     Object.assign(row, patch)
-    await this.touch()
+    try {
+      await this.touch()
+    } catch (error) {
+      Object.assign(row, previous)
+      throw error
+    }
   }
 
   async put(row: T) {
     const rows = this.list()
     const index = rows.findIndex((item) => item.id === row.id)
+    const previous = index === -1 ? null : copy(rows[index])
     if (index === -1) rows.push(copy(row))
     else rows[index] = copy(row)
-    await this.touch()
+    try {
+      await this.touch()
+    } catch (error) {
+      if (previous == null) this.rows = rows.filter((item) => item.id !== row.id)
+      else rows[index] = previous
+      throw error
+    }
   }
 
   async delete(id: string) {
-    this.rows = this.list().filter((item) => item.id !== id)
-    await this.touch()
+    const rows = this.list()
+    const previous = rows.find((item) => item.id === id)
+    this.rows = rows.filter((item) => item.id !== id)
+    if (!previous) return
+    try {
+      await this.touch()
+    } catch (error) {
+      this.list().push(previous)
+      throw error
+    }
   }
 
   async count() {
@@ -209,6 +244,12 @@ class FinanceDatabase {
     }
   }
 
+  /** Descarta o cache em memória e lê de novo do servidor. */
+  async refreshFromServer() {
+    this.opened = false
+    await this.open()
+  }
+
   async open() {
     if (this.opened) {
       this.ensureRows()
@@ -219,9 +260,12 @@ class FinanceDatabase {
         const stored = await readFinanceDocument()
         const data = (stored ?? emptyDatabaseFile()) as DatabaseFile
         this.hydrating = true
-        this.restore(data)
-        this.hydrating = false
-        this.opened = true
+        try {
+          this.restore(data)
+          this.opened = true
+        } finally {
+          this.hydrating = false
+        }
         return
       }
       const response = await authFetch('/api/finance', { headers: { Accept: 'application/json' } })
@@ -240,15 +284,19 @@ class FinanceDatabase {
         }
       }
       this.hydrating = true
-      this.restore(data)
-      this.hydrating = false
-      this.opened = true
+      try {
+        this.restore(data)
+        this.opened = true
+      } finally {
+        this.hydrating = false
+      }
       if (migrated) {
         await this.save()
         indexedDB.deleteDatabase('personal-finance')
       }
     } catch (error) {
       this.opened = false
+      this.hydrating = false
       this.ensureRows()
       throw error
     }

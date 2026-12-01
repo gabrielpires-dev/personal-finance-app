@@ -176,7 +176,7 @@ export function AppShell() {
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         aria-label="Principal"
       >
-        <ul className="grid grid-cols-3">
+        <ul className="grid grid-cols-4">
           {links.map((link) => (
             <li key={link.to}>
               <NavLink
@@ -184,13 +184,13 @@ export function AppShell() {
                 end={link.to === '/'}
                 className={({ isActive }) =>
                   cn(
-                    'flex min-h-16 flex-col items-center justify-center gap-1 text-xs font-semibold',
+                    'flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold leading-tight',
                     isActive ? 'text-income' : 'text-muted-foreground',
                   )
                 }
               >
-                <link.icon className={cn('h-5 w-5', link.to === '/novo' && 'rounded-full bg-primary p-2 text-white h-10 w-10')} aria-hidden />
-                {link.label}
+                <link.icon className={cn('h-5 w-5', link.to === '/novo' && 'h-9 w-9 rounded-full bg-primary p-1.5 text-white')} aria-hidden />
+                <span className="truncate">{link.label}</span>
               </NavLink>
             </li>
           ))}

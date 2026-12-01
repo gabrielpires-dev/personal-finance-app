@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app'
 import { browserLocalPersistence, getAuth, onAuthStateChanged, setPersistence, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth'
-import { doc, getDoc, getFirestore, setDoc, type Firestore } from 'firebase/firestore'
+import { doc, getDoc, getDocFromServer, getFirestore, setDoc, type Firestore } from 'firebase/firestore'
 import firebaseConfig from '@/data/firebase.json'
 
 const IDLE_MS = 30 * 24 * 60 * 60 * 1000
@@ -72,15 +72,42 @@ export async function loginWithFirebase(username: string, password: string) {
 
 export async function readFinanceDocument() {
   if (!firestore) return null
-  const snapshot = await getDoc(doc(firestore, 'finance', 'database'))
+  const ref = doc(firestore, 'finance', 'database')
+  let snapshot
+  try {
+    snapshot = await getDocFromServer(ref)
+  } catch {
+    snapshot = await getDoc(ref)
+  }
   if (!snapshot.exists()) return null
-  return snapshot.data()
+  const data = snapshot.data() as Record<string, unknown>
+  return {
+    ...data,
+    investments: Array.isArray(data.investments) ? data.investments : [],
+    investmentGoal: data.investmentGoal ?? null,
+    banks: Array.isArray(data.banks) ? data.banks : [],
+    bankTransfers: Array.isArray(data.bankTransfers) ? data.bankTransfers : [],
+    bankBalances: Array.isArray(data.bankBalances) ? data.bankBalances : [],
+    listOrders: Array.isArray(data.listOrders) ? data.listOrders : [],
+  }
 }
 
 export async function writeFinanceDocument(value: unknown) {
   if (!firestore) throw new Error('O Firestore ainda não está configurado.')
   const plain = JSON.parse(JSON.stringify(value)) as Record<string, unknown>
-  await setDoc(doc(firestore, 'finance', 'database'), plain)
+  if (!Array.isArray(plain.investments)) plain.investments = []
+  if (!('investmentGoal' in plain)) plain.investmentGoal = null
+  const ref = doc(firestore, 'finance', 'database')
+  await setDoc(ref, plain)
+  // Confirma que o servidor ficou com o mesmo payload (evita sucesso só em memória/cache).
+  const stored = await getDocFromServer(ref)
+  if (!stored.exists()) throw new Error('O Firestore não confirmou a gravação.')
+  const remote = stored.data() as Record<string, unknown>
+  const localCount = (plain.investments as unknown[]).length
+  const remoteCount = Array.isArray(remote.investments) ? remote.investments.length : -1
+  if (remoteCount !== localCount) {
+    throw new Error('Os investimentos não foram gravados no Firestore. Tente novamente.')
+  }
 }
 
 function rememberFailure(count: number) {

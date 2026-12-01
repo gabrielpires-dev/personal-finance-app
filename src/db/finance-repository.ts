@@ -252,6 +252,11 @@ export async function loadFinance(selectedCompetence: string): Promise<FinanceSn
   return readSnapshot()
 }
 
+/** Relê o banco do Firestore/API, ignorando o cache em memória da aba. */
+export async function refreshFromServer() {
+  await db.refreshFromServer()
+}
+
 export async function saveListOrder(ids: string[]) {
   await db.transaction('rw', databaseTables, async () => {
     for (let index = 0; index < ids.length; index += 1) {
