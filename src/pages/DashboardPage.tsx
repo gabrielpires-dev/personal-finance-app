@@ -2,7 +2,8 @@ import { useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import config from '@/data/config.json'
-import { shiftCompetence } from '@/domain/dates'
+import { formatDateBR, shiftCompetence } from '@/domain/dates'
+import { investmentGoalProgress, investmentInHandTotal, investmentProjectedTotal } from '@/domain/investments'
 import { formatCents } from '@/domain/money'
 import { expenseSlices, flowItems, forecastMonths, totalsFor } from '@/domain/summary'
 import { useFinance } from '@/state/FinanceContext'
@@ -61,7 +62,11 @@ export function DashboardPage() {
       saldo: month.balanceCents / 100,
       faturas: month.invoiceCents / 100,
     }))
-    return { totals, evolution, categories, forecast, forecastChart }
+    const investments = snapshot.investments ?? []
+    const investmentCents = investmentInHandTotal(investments)
+    const investmentProjectedCents = investmentProjectedTotal(investments)
+    const goalProgress = investmentGoalProgress(investments, snapshot.investmentGoal)
+    return { totals, evolution, categories, forecast, forecastChart, investmentCents, investmentProjectedCents, goalProgress }
   }, [snapshot, competence])
 
   if (loading && !snapshot) return <p>Carregando o painel...</p>
@@ -87,7 +92,76 @@ export function DashboardPage() {
         <Metric title="Saldo realizado" cents={model.totals.realizedBalance} tone="auto" hint="Realizado" onClick={() => openMonth()} />
         <Metric title="Faturas do cartão" cents={model.totals.invoiceTotal} tone="expense" hint="Previsto" onClick={() => openMonth(competence, 'cards')} />
         <Metric title="Disponível após compromissos" cents={model.totals.availableAfterCommitments} tone="auto" hint="Recebido − despesas previstas" onClick={() => openMonth()} />
+        <Metric
+          title="Investimentos"
+          cents={model.investmentCents}
+          tone="income"
+          hint={
+            model.investmentProjectedCents > model.investmentCents
+              ? `Na mão · ${formatCents(model.investmentProjectedCents)} com previsão`
+              : 'Na mão'
+          }
+          onClick={() => navigate('/investimentos')}
+        />
+        {model.goalProgress ? (
+          <Metric
+            title="Meta de investimento"
+            cents={model.goalProgress.targetCents}
+            tone="income"
+            hint={`${model.goalProgress.percent.toLocaleString('pt-BR')}% na mão · até ${formatDateBR(model.goalProgress.targetDate)}`}
+            onClick={() => navigate('/investimentos')}
+          />
+        ) : null}
       </section>
+      {model.goalProgress ? (
+        <section className="rounded-3xl border border-border bg-card p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">Progresso da meta</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Até {formatDateBR(model.goalProgress.targetDate)}</p>
+            </div>
+            <button type="button" className="text-sm font-semibold text-income" onClick={() => navigate('/investimentos')}>
+              Ver investimentos
+            </button>
+          </div>
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-2xl font-semibold text-income">{model.goalProgress.percent.toLocaleString('pt-BR')}%</p>
+              {model.goalProgress.projectedCents > model.goalProgress.currentCents ? (
+                <p className="mt-1 text-sm font-semibold text-[#5a9e72]">
+                  {model.goalProgress.projectedPercent.toLocaleString('pt-BR')}% com previsões
+                </p>
+              ) : null}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              <Money cents={model.goalProgress.currentCents} tone="income" /> de <Money cents={model.goalProgress.targetCents} />
+            </p>
+          </div>
+          <div className="relative mt-3 h-3 overflow-hidden rounded-full bg-secondary">
+            <div
+              className="absolute inset-y-0 left-0 rounded-full bg-[#b7dfc4]"
+              style={{ width: `${Math.min(100, model.goalProgress.projectedPercent)}%` }}
+            />
+            <div
+              className="absolute inset-y-0 left-0 rounded-full bg-income"
+              style={{ width: `${Math.min(100, model.goalProgress.percent)}%` }}
+            />
+          </div>
+          <p className="mt-3 text-sm text-muted-foreground">
+            {model.goalProgress.reached
+              ? 'Meta alcançada na mão.'
+              : model.goalProgress.monthlyContributionCents > 0
+                ? (
+                  <>
+                    Aporte cerca de <Money cents={model.goalProgress.monthlyContributionCents} tone="income" /> por mês nos próximos{' '}
+                    {model.goalProgress.monthsLeft} {model.goalProgress.monthsLeft === 1 ? 'mês' : 'meses'} (já contando as
+                    previsões).
+                  </>
+                )
+                : 'Com as previsões de entrada, a meta já é alcançada.'}
+          </p>
+        </section>
+      ) : null}
       <div className="grid gap-4 lg:grid-cols-2">
         <ChartCard title="Receitas e despesas" subtitle="Seis competências até o mês selecionado">
           <ResponsiveContainer width="100%" height="100%">

@@ -23,6 +23,8 @@ export function emptyDatabase() {
     bankTransfers: [],
     bankBalances: [],
     listOrders: [],
+    investments: [],
+    investmentGoal: null,
     settings: null,
   }
 }
@@ -51,6 +53,12 @@ export function normalizeDatabase(value) {
   if (value.listOrders == null) next.listOrders = []
   else if (!Array.isArray(value.listOrders)) throw new Error('O campo listOrders precisa ser uma lista.')
   else next.listOrders = value.listOrders
+  if (value.investments == null) next.investments = []
+  else if (!Array.isArray(value.investments)) throw new Error('O campo investments precisa ser uma lista.')
+  else next.investments = value.investments
+  if (value.investmentGoal == null) next.investmentGoal = null
+  else if (!isRecord(value.investmentGoal)) throw new Error('A meta de investimento precisa ser um objeto.')
+  else next.investmentGoal = value.investmentGoal
   next.settings = value.settings ?? null
   return next
 }

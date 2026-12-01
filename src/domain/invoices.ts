@@ -1,4 +1,4 @@
-import { addMonthsISO, competenceOf, dateISO, monthStart, splitDate } from './dates'
+import { addDaysISO, addMonthsISO, competenceOf, dateISO, monthStart, splitDate, todayISO } from './dates'
 import { splitCents } from './installments'
 import type { CreditCard, CreditCardPurchase, InvoiceItem, InvoiceView } from './types'
 
@@ -52,6 +52,20 @@ export function cycleFromPurchaseDate(
     cycleMonth = next.month
   }
   return cycleForMonth(cycleYear, cycleMonth, closingDay, dueDay)
+}
+
+/** Purchase dates that land on the invoice closed on `closingDate`. */
+export function invoicePurchaseWindow(closingDate: string, closingDay: number) {
+  const previous = splitDate(addMonthsISO(monthStart(competenceOf(closingDate)), -1))
+  const previousClosing = dateISO(previous.year, previous.month, closingDay)
+  return { start: addDaysISO(previousClosing, 1), end: closingDate }
+}
+
+/** Today when it falls in the invoice window; otherwise the first day of that invoice. */
+export function defaultPurchaseDateForInvoice(closingDate: string, closingDay: number, today = todayISO()) {
+  const { start, end } = invoicePurchaseWindow(closingDate, closingDay)
+  if (today >= start && today <= end) return today
+  return start
 }
 
 export function shiftCycle(cycle: InvoiceCycle, closingDay: number, dueDay: number, offset: number): InvoiceCycle {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CalendarRange, Contact, CreditCard, Landmark, LayoutDashboard, Menu, Plus, Repeat, Settings, Tags } from 'lucide-react'
+import { CalendarRange, Contact, CreditCard, Landmark, LayoutDashboard, Menu, PiggyBank, Plus, Repeat, Settings, Tags } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { CompetenceSwitcher } from '@/components/finance/CompetenceSwitcher'
 import { isCompetence } from '@/domain/dates'
@@ -10,6 +10,7 @@ import profilePhoto from '@/assets/profile.jpg'
 const links = [
   { to: '/', label: 'Início', icon: LayoutDashboard },
   { to: '/mes', label: 'Mês', icon: CalendarRange },
+  { to: '/investimentos', label: 'Investimentos', icon: PiggyBank },
   { to: '/novo', label: 'Novo', icon: Plus },
 ]
 

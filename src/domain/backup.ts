@@ -208,15 +208,48 @@ export const backupSchema = z.object({
     )
     .optional()
     .default([]),
+  investments: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        kind: z.enum(['bank', 'external']),
+        bankId: z.string().min(1).nullable(),
+        name: z.string().min(1),
+        description: z.string().nullable(),
+        amountCents: z.number().int().min(0),
+        expectedEntry: z.boolean().optional(),
+        expectedCompetence: competence.nullable().optional(),
+        createdAt: z.string().min(1),
+        updatedAt: z.string().min(1),
+      }).strict(),
+    )
+    .optional()
+    .default([]),
+  investmentGoal: z
+    .object({
+      id: z.literal('goal'),
+      targetCents: cents.positive(),
+      targetDate: isoDate,
+      updatedAt: z.string().min(1),
+    })
+    .strict()
+    .nullable()
+    .optional()
+    .default(null),
   settings: settingsSchema,
 }).strict()
 
-export type BackupInput = Omit<BackupFile, 'exportedAt' | 'listOrders' | 'banks' | 'bankTransfers' | 'bankBalances'> & {
+export type BackupInput = Omit<
+  BackupFile,
+  'exportedAt' | 'listOrders' | 'banks' | 'bankTransfers' | 'bankBalances' | 'investments' | 'investmentGoal'
+> & {
   exportedAt?: string
   listOrders?: BackupFile['listOrders']
   banks?: BackupFile['banks']
   bankTransfers?: BackupFile['bankTransfers']
   bankBalances?: BackupFile['bankBalances']
+  investments?: BackupFile['investments']
+  investmentGoal?: BackupFile['investmentGoal']
 }
 
 export function buildBackup(data: BackupInput, exportedAt: string): BackupFile {
@@ -236,6 +269,8 @@ export function buildBackup(data: BackupInput, exportedAt: string): BackupFile {
     bankTransfers: data.bankTransfers ?? [],
     bankBalances: data.bankBalances ?? [],
     listOrders: data.listOrders ?? [],
+    investments: data.investments ?? [],
+    investmentGoal: data.investmentGoal ?? null,
     settings: { ...data.settings, schemaVersion: SCHEMA_VERSION },
   }
 }
@@ -280,6 +315,7 @@ export function parseBackup(raw: unknown): { ok: true; data: BackupFile } | { ok
   uniqueIds(data.bankTransfers.map((item) => item.id), 'Transferências', errors)
   uniqueIds(data.bankBalances.map((item) => item.id), 'Saldos', errors)
   uniqueIds(data.listOrders.map((item) => item.id), 'Ordem da lista', errors)
+  uniqueIds((data.investments ?? []).map((item) => item.id), 'Investimentos', errors)
 
   const categories = new Set(data.categories.map((item) => item.id))
   const transactions = new Set(data.transactions.map((item) => item.id))
@@ -297,6 +333,18 @@ export function parseBackup(raw: unknown): { ok: true; data: BackupFile } | { ok
   }
   const missingBank = (bankId: string | null | undefined, label: string) => {
     if (bankId && !bankIds.has(bankId)) errors.push(`${label} aponta para um banco que não existe.`)
+  }
+  for (const holding of data.investments ?? []) {
+    if (holding.kind === 'bank') {
+      if (!holding.bankId) errors.push(`Investimento "${holding.name}" precisa de um banco.`)
+      else missingBank(holding.bankId, `Investimento "${holding.name}"`)
+      if (holding.expectedEntry) errors.push(`Investimento "${holding.name}" no banco não pode ser previsão de entrada.`)
+    } else if (holding.bankId) {
+      errors.push(`Investimento externo "${holding.name}" não pode apontar para um banco.`)
+    }
+    if (holding.expectedEntry && !holding.expectedCompetence) {
+      errors.push(`Investimento "${holding.name}" marcado como previsão precisa do mês de entrada.`)
+    }
   }
   for (const party of data.parties) {
     missingBank(party.bankId, `Contato "${party.description}"`)

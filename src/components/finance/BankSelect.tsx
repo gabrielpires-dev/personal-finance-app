@@ -3,6 +3,17 @@ import { ChevronDown } from 'lucide-react'
 import { institutionById, institutions, type Institution } from '@/domain/institutions'
 import type { BankAccount } from '@/domain/types'
 import { cn } from '@/lib/cn'
+import interLogo from '@/assets/banks/inter.webp'
+import itauLogo from '@/assets/banks/itau.webp'
+import nubankLogo from '@/assets/banks/nubank.webp'
+import picpayLogo from '@/assets/banks/picpay.webp'
+
+const institutionLogos: Partial<Record<string, string>> = {
+  inter: interLogo,
+  itau: itauLogo,
+  nubank: nubankLogo,
+  picpay: picpayLogo,
+}
 
 export function bankForCard(banks: BankAccount[], cardId: string) {
   if (!cardId) return null
@@ -16,6 +27,18 @@ export function bankAccountLabel(bank: BankAccount) {
 }
 
 export function BankMark({ institution, className }: { institution: Institution; className?: string }) {
+  const logo = institutionLogos[institution.id]
+  if (logo) {
+    return (
+      <span
+        className={cn('relative grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-lg shadow-sm ring-1 ring-black/5', className)}
+        style={{ background: institution.color }}
+        aria-hidden
+      >
+        <img src={logo} alt="" className="h-full w-full object-contain p-[1px]" />
+      </span>
+    )
+  }
   return (
     <span
       className={cn('grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[9px] font-bold leading-none', className)}

@@ -35,6 +35,8 @@ interface DatabaseFile {
   bankTransfers: unknown[]
   bankBalances: unknown[]
   listOrders: unknown[]
+  investments: unknown[]
+  investmentGoal: unknown
   settings: unknown
 }
 
@@ -48,45 +50,51 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   constructor(private readonly touch: () => Promise<void>) {}
 
   async toArray() {
-    return this.rows.map(copy)
+    return this.list().map(copy)
+  }
+
+  private list() {
+    if (!Array.isArray(this.rows)) this.rows = []
+    return this.rows
   }
 
   async get(id: string) {
-    const row = this.rows.find((item) => item.id === id)
+    const row = this.list().find((item) => item.id === id)
     return row ? copy(row) : undefined
   }
 
   async add(row: T) {
-    this.rows.push(copy(row))
+    this.list().push(copy(row))
     await this.touch()
   }
 
   async bulkAdd(rows: T[]) {
-    this.rows.push(...rows.map(copy))
+    this.list().push(...(rows ?? []).map(copy))
     await this.touch()
   }
 
   async update(id: string, patch: Partial<T>) {
-    const row = this.rows.find((item) => item.id === id)
+    const row = this.list().find((item) => item.id === id)
     if (!row) return
     Object.assign(row, patch)
     await this.touch()
   }
 
   async put(row: T) {
-    const index = this.rows.findIndex((item) => item.id === row.id)
-    if (index === -1) this.rows.push(copy(row))
-    else this.rows[index] = copy(row)
+    const rows = this.list()
+    const index = rows.findIndex((item) => item.id === row.id)
+    if (index === -1) rows.push(copy(row))
+    else rows[index] = copy(row)
     await this.touch()
   }
 
   async delete(id: string) {
-    this.rows = this.rows.filter((item) => item.id !== id)
+    this.rows = this.list().filter((item) => item.id !== id)
     await this.touch()
   }
 
   async count() {
-    return this.rows.length
+    return this.list().length
   }
 
   async clear() {
@@ -96,10 +104,10 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
 
   filter(predicate: (item: T) => boolean): MemoryQuery<T> {
     return {
-      toArray: async () => this.rows.filter(predicate).map(copy),
-      count: async () => this.rows.filter(predicate).length,
+      toArray: async () => this.list().filter(predicate).map(copy),
+      count: async () => this.list().filter(predicate).length,
       delete: async () => {
-        this.rows = this.rows.filter((item) => !predicate(item))
+        this.rows = this.list().filter((item) => !predicate(item))
         await this.touch()
       },
     }
@@ -133,6 +141,8 @@ class FinanceDatabase {
   bankTransfers = table<import('@/domain/types').BankTransfer>(() => this.touch())
   bankBalances = table<import('@/domain/types').BankBalance>(() => this.touch())
   listOrders = table<import('@/domain/types').ListOrder>(() => this.touch())
+  investments = table<import('@/domain/types').InvestmentHolding>(() => this.touch())
+  investmentGoal = table<import('@/domain/types').InvestmentGoal>(() => this.touch())
   settings = table<import('@/domain/types').AppSettings>(() => this.touch())
 
   private snapshot(): DatabaseFile {
@@ -149,23 +159,31 @@ class FinanceDatabase {
       bankTransfers: this.bankTransfers.rows,
       bankBalances: this.bankBalances.rows,
       listOrders: this.listOrders.rows,
+      investments: this.investments.rows,
+      investmentGoal: this.investmentGoal.rows[0] ?? null,
       settings: this.settings.rows[0] ?? null,
     }
   }
 
   private restore(data: DatabaseFile) {
-    this.categories.rows = data.categories as typeof this.categories.rows
-    this.transactions.rows = data.transactions as typeof this.transactions.rows
-    this.settlements.rows = data.settlements as typeof this.settlements.rows
-    this.recurrences.rows = data.recurrences as typeof this.recurrences.rows
-    this.creditCards.rows = data.creditCards as typeof this.creditCards.rows
-    this.purchases.rows = data.purchases as typeof this.purchases.rows
-    this.installmentGroups.rows = data.installmentGroups as typeof this.installmentGroups.rows
-    this.parties.rows = data.parties as typeof this.parties.rows
-    this.banks.rows = (data.banks ?? []) as typeof this.banks.rows
-    this.bankTransfers.rows = (data.bankTransfers ?? []) as typeof this.bankTransfers.rows
-    this.bankBalances.rows = (data.bankBalances ?? []) as typeof this.bankBalances.rows
-    this.listOrders.rows = (data.listOrders ?? []) as typeof this.listOrders.rows
+    const base = emptyDatabaseFile()
+    const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : [])
+    this.categories.rows = list(data.categories ?? base.categories)
+    this.transactions.rows = list(data.transactions ?? base.transactions)
+    this.settlements.rows = list(data.settlements ?? base.settlements)
+    this.recurrences.rows = list(data.recurrences ?? base.recurrences)
+    this.creditCards.rows = list(data.creditCards ?? base.creditCards)
+    this.purchases.rows = list(data.purchases ?? base.purchases)
+    this.installmentGroups.rows = list(data.installmentGroups ?? base.installmentGroups)
+    this.parties.rows = list(data.parties ?? base.parties)
+    this.banks.rows = list(data.banks ?? base.banks)
+    this.bankTransfers.rows = list(data.bankTransfers ?? base.bankTransfers)
+    this.bankBalances.rows = list(data.bankBalances ?? base.bankBalances)
+    this.listOrders.rows = list(data.listOrders ?? base.listOrders)
+    this.investments.rows = list(data.investments ?? base.investments)
+    this.investmentGoal.rows = data.investmentGoal
+      ? [data.investmentGoal as (typeof this.investmentGoal.rows)[number]]
+      : []
     this.settings.rows = data.settings ? [data.settings as (typeof this.settings.rows)[number]] : []
   }
 
@@ -192,38 +210,70 @@ class FinanceDatabase {
   }
 
   async open() {
-    if (this.opened) return
-    if (usesFirebase()) {
-      const stored = await readFinanceDocument()
-      const data = (stored ?? emptyDatabaseFile()) as DatabaseFile
+    if (this.opened) {
+      this.ensureRows()
+      return
+    }
+    try {
+      if (usesFirebase()) {
+        const stored = await readFinanceDocument()
+        const data = (stored ?? emptyDatabaseFile()) as DatabaseFile
+        this.hydrating = true
+        this.restore(data)
+        this.hydrating = false
+        this.opened = true
+        return
+      }
+      const response = await authFetch('/api/finance', { headers: { Accept: 'application/json' } })
+      const type = response.headers.get('content-type') ?? ''
+      if (!response.ok || !type.includes('application/json')) {
+        const detail = await response.text()
+        throw new Error(detail.trim() || 'Não foi possível ler o banco no servidor.')
+      }
+      let data = (await response.json()) as DatabaseFile
+      let migrated = false
+      if (isEmptyDatabase(data)) {
+        const legacy = await readLegacyDatabase()
+        if (legacy) {
+          data = legacy
+          migrated = true
+        }
+      }
       this.hydrating = true
       this.restore(data)
       this.hydrating = false
       this.opened = true
-      return
-    }
-    const response = await authFetch('/api/finance', { headers: { Accept: 'application/json' } })
-    const type = response.headers.get('content-type') ?? ''
-    if (!response.ok || !type.includes('application/json')) {
-      const detail = await response.text()
-      throw new Error(detail.trim() || 'Não foi possível ler o banco no servidor.')
-    }
-    let data = (await response.json()) as DatabaseFile
-    let migrated = false
-    if (isEmptyDatabase(data)) {
-      const legacy = await readLegacyDatabase()
-      if (legacy) {
-        data = legacy
-        migrated = true
+      if (migrated) {
+        await this.save()
+        indexedDB.deleteDatabase('personal-finance')
       }
+    } catch (error) {
+      this.opened = false
+      this.ensureRows()
+      throw error
     }
-    this.hydrating = true
-    this.restore(data)
-    this.hydrating = false
-    this.opened = true
-    if (migrated) {
-      await this.save()
-      indexedDB.deleteDatabase('personal-finance')
+  }
+
+  private ensureRows() {
+    const tables = [
+      this.categories,
+      this.transactions,
+      this.settlements,
+      this.recurrences,
+      this.creditCards,
+      this.purchases,
+      this.installmentGroups,
+      this.parties,
+      this.banks,
+      this.bankTransfers,
+      this.bankBalances,
+      this.listOrders,
+      this.investments,
+      this.investmentGoal,
+      this.settings,
+    ]
+    for (const table of tables) {
+      if (!Array.isArray(table.rows)) table.rows = []
     }
   }
 
@@ -258,6 +308,8 @@ function emptyDatabaseFile(): DatabaseFile {
     bankTransfers: [],
     bankBalances: [],
     listOrders: [],
+    investments: [],
+    investmentGoal: null,
     settings: null,
   }
 }
@@ -308,6 +360,8 @@ async function readLegacyDatabase(): Promise<DatabaseFile | null> {
     bankTransfers: [],
     bankBalances: [],
     listOrders: [],
+    investments: [],
+    investmentGoal: null,
     settings: settings[0] ?? null,
   }
   legacy.close()
@@ -327,5 +381,7 @@ export const databaseTables = [
   db.bankTransfers,
   db.bankBalances,
   db.listOrders,
+  db.investments,
+  db.investmentGoal,
   db.settings,
 ]

@@ -3,13 +3,14 @@ import { buildBackup, parseBackup } from './backup'
 import { suggestCategoryIcon } from './category-icons'
 import { addMonthsISO, competenceOf, dateISO } from './dates'
 import { planInstallments, splitCents } from './installments'
-import { allocatePurchase, cycleFromPurchaseDate, projectInvoices, purchaseAmountPatch } from './invoices'
+import { allocatePurchase, cycleFromPurchaseDate, defaultPurchaseDateForInvoice, invoicePurchaseWindow, projectInvoices, purchaseAmountPatch } from './invoices'
 import { maskMoney, parseMoneyInput } from './money'
 import { missingPartyDetails } from './party-details'
 import { generationRanges, missingOccurrences } from './recurrence'
 import { evaluateSettlement, pendingCents, reverseSettlement, statusFromAmounts } from './settlement'
 import { bankMonthBalances } from './bank-balance'
-import { displayOrder, expenseSlices, flowItems, forecastMonths, idsAfterStatusChange, totalsFor } from './summary'
+import { investmentGoalProgress, investmentTotal, monthsUntilTarget } from './investments'
+import { displayOrder, expenseSlices, flowItems, forecastMonths, idsAfterStatusChange, isMonthListItem, totalsFor } from './summary'
 import type { FlowItem } from './summary'
 import type {
   AppSettings,
@@ -224,6 +225,13 @@ describe('cartão e consolidação', () => {
     expect(nextMonthDue.dueDate).toBe('2026-04-05')
   })
 
+  it('escolhe a data padrão da compra dentro da janela da fatura', () => {
+    expect(invoicePurchaseWindow('2027-01-10', 10)).toEqual({ start: '2026-12-11', end: '2027-01-10' })
+    expect(defaultPurchaseDateForInvoice('2027-01-10', 10, '2027-01-05')).toBe('2027-01-05')
+    expect(defaultPurchaseDateForInvoice('2027-01-10', 10, '2026-12-01')).toBe('2026-12-11')
+    expect(defaultPurchaseDateForInvoice('2027-01-10', 10, '2027-02-01')).toBe('2026-12-11')
+  })
+
   it('altera só a parcela editada e mantém as outras', () => {
     const patch = purchaseAmountPatch(purchase, 2, 15000)
     expect(patch.totalCents).toBe(35000)
@@ -351,9 +359,43 @@ describe('cartão e consolidação', () => {
     const invoice = items.find((item) => item.source === 'invoice')
     expect(pendingCents(title?.amountCents ?? 0, title?.settledCents ?? 0)).toBe(30000)
     expect(invoice?.amountCents).toBe(70000)
+    expect(isMonthListItem(title!)).toBe(true)
     const totals = totalsFor(items, '2026-11')
     expect(totals.expensePredicted).toBe(30000 + 70000)
     expect(totals.expenseRealized).toBe(0)
+  })
+
+  it('esconde da lista o título totalmente baixado no cartão', () => {
+    const fuel = transaction({ id: 'fuel', kind: 'expense', amountCents: 35000, dueDate: '2026-12-30', categoryId: 'cat-combustivel' })
+    const cardSettlement = {
+      ...settlement('baixa', 'fuel', 35000),
+      paymentMethod: 'cartao' as const,
+      cardId: 'card-1',
+    }
+    const purchase: CreditCardPurchase = {
+      id: 'compra',
+      cardId: 'card-1',
+      description: 'Combustível/Veículo',
+      categoryId: 'cat-combustivel',
+      party: 'Combustível',
+      purchaseDate: '2026-11-30',
+      totalCents: 35000,
+      installmentCount: 1,
+      notes: null,
+      settlementId: 'baixa',
+      createdAt: now,
+    }
+    const items = flowItems({
+      transactions: [fuel],
+      purchases: [purchase],
+      cards: [card],
+      settlements: [cardSettlement],
+    })
+    const title = items.find((item) => item.id === 'fuel')
+    const invoice = items.find((item) => item.source === 'invoice')
+    expect(isMonthListItem(title!)).toBe(false)
+    expect(isMonthListItem(invoice!)).toBe(true)
+    expect(invoice?.amountCents).toBe(35000)
   })
 
   it('mantém a ordem salva e leva baixados para o fim', () => {
@@ -598,5 +640,47 @@ describe('datas', () => {
     expect(invoices).toHaveLength(1)
     expect(invoices[0].amountCents).toBe(5000)
     expect(invoices[0].competence).toBe('2026-05')
+  })
+
+  it('calcula total, progresso da meta e aporte mensal de investimentos', () => {
+    expect(monthsUntilTarget('2026-12-01', '2027-12-01')).toBe(12)
+    expect(monthsUntilTarget('2026-12-15', '2026-12-01')).toBe(1)
+    const holdings = [
+      {
+        id: 'a',
+        kind: 'bank' as const,
+        bankId: 'b1',
+        name: 'CDB',
+        description: null,
+        amountCents: 40000_00,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'b',
+        kind: 'external' as const,
+        bankId: null,
+        name: 'Com João',
+        description: 'a devolver',
+        amountCents: 10000_00,
+        expectedEntry: true,
+        expectedCompetence: '2027-03',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]
+    expect(investmentTotal(holdings)).toBe(50000_00)
+    const progress = investmentGoalProgress(
+      holdings,
+      { id: 'goal', targetCents: 100000_00, targetDate: '2027-12-01', updatedAt: now },
+      '2026-12-01',
+    )
+    expect(progress?.currentCents).toBe(40000_00)
+    expect(progress?.projectedCents).toBe(50000_00)
+    expect(progress?.percent).toBe(40)
+    expect(progress?.projectedPercent).toBe(50)
+    expect(progress?.remainingCents).toBe(60000_00)
+    expect(progress?.monthsLeft).toBe(12)
+    expect(progress?.monthlyContributionCents).toBe(Math.ceil(50000_00 / 12))
   })
 })

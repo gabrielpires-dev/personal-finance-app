@@ -7,7 +7,7 @@ export function LimitedSelect({
   onChange,
   options,
   ariaLabel,
-  visibleCount = 4,
+  visibleCount = 5,
 }: {
   value: string
   onChange: (value: string) => void

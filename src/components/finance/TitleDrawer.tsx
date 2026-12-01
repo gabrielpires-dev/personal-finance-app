@@ -441,43 +441,45 @@ export function TitleDrawer({
                 </ul>
               </div>
             ) : null}
-            <form
-              className="space-y-3 rounded-2xl bg-secondary/60 p-3"
-              onSubmit={(event) => {
-                event.preventDefault()
-                void submitSettlement(false)
-              }}
-            >
-              <h3 className="font-semibold">{kind === 'income' ? 'Registrar recebimento' : 'Registrar pagamento'}</h3>
-              <Field label="Valor" error={formError ?? undefined}>
-                <MoneyInput value={amount} onChange={setAmount} aria-label="Valor da baixa" />
-              </Field>
-              <SettlementDetails
-                open={detailsOpen}
-                onToggle={() => setDetailsOpen((current) => !current)}
-                paymentMethod={settlePayment}
-                bankId={settleBank}
-                cardId={settleCard}
-                banks={snapshot?.banks ?? []}
-                cards={snapshot?.creditCards ?? []}
-                onPaymentMethod={setSettlePayment}
-                onBank={setSettleBank}
-                onCard={setSettleCard}
-              />
-              <Field label="Data">
-                <TextInput type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
-              </Field>
-              <Field label="Observação">
-                <TextInput value={note} onChange={(event) => setNote(event.target.value)} />
-              </Field>
-              {allowExcess ? (
-                <Button type="button" variant="destructive" onClick={() => void submitSettlement(true)}>
-                  Confirmar valor acima do saldo
-                </Button>
-              ) : (
-                <Button type="submit">Adicionar baixa</Button>
-              )}
-            </form>
+            {pending > 0 ? (
+              <form
+                className="space-y-3 rounded-2xl bg-secondary/60 p-3"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void submitSettlement(false)
+                }}
+              >
+                <h3 className="font-semibold">{kind === 'income' ? 'Registrar recebimento' : 'Registrar pagamento'}</h3>
+                <Field label="Valor" error={formError ?? undefined}>
+                  <MoneyInput value={amount} onChange={setAmount} aria-label="Valor da baixa" />
+                </Field>
+                <SettlementDetails
+                  open={detailsOpen}
+                  onToggle={() => setDetailsOpen((current) => !current)}
+                  paymentMethod={settlePayment}
+                  bankId={settleBank}
+                  cardId={settleCard}
+                  banks={snapshot?.banks ?? []}
+                  cards={snapshot?.creditCards ?? []}
+                  onPaymentMethod={setSettlePayment}
+                  onBank={setSettleBank}
+                  onCard={setSettleCard}
+                />
+                <Field label="Data">
+                  <TextInput type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+                </Field>
+                <Field label="Observação">
+                  <TextInput value={note} onChange={(event) => setNote(event.target.value)} />
+                </Field>
+                {allowExcess ? (
+                  <Button type="button" variant="destructive" onClick={() => void submitSettlement(true)}>
+                    Confirmar valor acima do saldo
+                  </Button>
+                ) : (
+                  <Button type="submit">Adicionar baixa</Button>
+                )}
+              </form>
+            ) : null}
             <div>
               <h3 className="font-semibold">Histórico de baixas</h3>
               {settlements.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">Nenhuma baixa registrada.</p> : null}

@@ -4,7 +4,7 @@ import { resolveCategoryIcon } from '@/domain/category-icons'
 import { resolveCardColor } from '@/domain/card-colors'
 import { addDaysISO, monthStart, todayISO } from '@/domain/dates'
 import { planInstallments, splitCents } from '@/domain/installments'
-import { allocatePurchase, parseInvoiceId, projectInvoices, purchaseAmountPatch } from '@/domain/invoices'
+import { allocatePurchase, defaultPurchaseDateForInvoice, parseInvoiceId, projectInvoices, purchaseAmountPatch } from '@/domain/invoices'
 import { missingOccurrences, generationRanges } from '@/domain/recurrence'
 import { evaluateSettlement, reverseSettlement } from '@/domain/settlement'
 import { institutionById } from '@/domain/institutions'
@@ -22,6 +22,9 @@ import type {
   BankBalance,
   BankTransfer,
   InstallmentGroup,
+  InvestmentGoal,
+  InvestmentHolding,
+  InvestmentKind,
   ListOrder,
   Party,
   PartyKind,
@@ -52,6 +55,8 @@ export interface FinanceSnapshot {
   bankTransfers: BankTransfer[]
   bankBalances: BankBalance[]
   listOrders: ListOrder[]
+  investments: InvestmentHolding[]
+  investmentGoal: InvestmentGoal | null
   settings: AppSettings
 }
 
@@ -64,24 +69,57 @@ export function createId(): string {
 }
 
 async function readSnapshot(): Promise<FinanceSnapshot> {
-  const [categories, transactions, settlements, recurrences, creditCards, purchases, installmentGroups, parties, banks, bankTransfers, bankBalances, listOrders, settings] =
-    await Promise.all([
-      db.categories.toArray(),
-      db.transactions.toArray(),
-      db.settlements.toArray(),
-      db.recurrences.toArray(),
-      db.creditCards.toArray(),
-      db.purchases.toArray(),
-      db.installmentGroups.toArray(),
-      db.parties.toArray(),
-      db.banks.toArray(),
-      db.bankTransfers.toArray(),
-      db.bankBalances.toArray(),
-      db.listOrders.toArray(),
-      db.settings.get('app'),
-    ])
+  const [
+    categories,
+    transactions,
+    settlements,
+    recurrences,
+    creditCards,
+    purchases,
+    installmentGroups,
+    parties,
+    banks,
+    bankTransfers,
+    bankBalances,
+    listOrders,
+    investments,
+    investmentGoals,
+    settings,
+  ] = await Promise.all([
+    db.categories.toArray(),
+    db.transactions.toArray(),
+    db.settlements.toArray(),
+    db.recurrences.toArray(),
+    db.creditCards.toArray(),
+    db.purchases.toArray(),
+    db.installmentGroups.toArray(),
+    db.parties.toArray(),
+    db.banks.toArray(),
+    db.bankTransfers.toArray(),
+    db.bankBalances.toArray(),
+    db.listOrders.toArray(),
+    db.investments.toArray(),
+    db.investmentGoal.toArray(),
+    db.settings.get('app'),
+  ])
   if (!settings) throw new FinanceError('As configurações locais não foram encontradas.')
-  return { categories, transactions, settlements, recurrences, creditCards, purchases, installmentGroups, parties, banks, bankTransfers, bankBalances, listOrders, settings }
+  return {
+    categories,
+    transactions,
+    settlements,
+    recurrences,
+    creditCards,
+    purchases,
+    installmentGroups,
+    parties,
+    banks,
+    bankTransfers,
+    bankBalances,
+    listOrders,
+    investments,
+    investmentGoal: investmentGoals[0] ?? null,
+    settings,
+  }
 }
 
 async function ensureSettings(competence: string) {
@@ -337,7 +375,7 @@ export async function saveBank(input: {
 export async function deleteBank(id: string) {
   const current = await db.banks.get(id)
   if (!current) return
-  const [parties, transactions, recurrences, purchases, groups, transfers, balances] = await Promise.all([
+  const [parties, transactions, recurrences, purchases, groups, transfers, balances, investments] = await Promise.all([
     db.parties.filter((item) => item.bankId === id).toArray(),
     db.transactions.filter((item) => item.bankId === id).toArray(),
     db.recurrences.filter((item) => item.bankId === id).toArray(),
@@ -345,6 +383,7 @@ export async function deleteBank(id: string) {
     db.installmentGroups.filter((item) => item.bankId === id).toArray(),
     db.bankTransfers.filter((item) => item.fromBankId === id || item.toBankId === id).toArray(),
     db.bankBalances.filter((item) => item.bankId === id).toArray(),
+    db.investments.filter((item) => item.bankId === id).toArray(),
   ])
   await db.transaction('rw', databaseTables, async () => {
     for (const party of parties) await db.parties.update(party.id, { bankId: null })
@@ -354,6 +393,7 @@ export async function deleteBank(id: string) {
     for (const group of groups) await db.installmentGroups.update(group.id, { bankId: null })
     for (const transfer of transfers) await db.bankTransfers.delete(transfer.id)
     for (const balance of balances) await db.bankBalances.delete(balance.id)
+    for (const holding of investments) await db.investments.delete(holding.id)
     await db.banks.delete(id)
   })
 }
@@ -378,6 +418,88 @@ export async function addBankTransfer(input: { competence: string; fromBankId: s
 
 export async function deleteBankTransfer(id: string) {
   await db.bankTransfers.delete(id)
+}
+
+export async function saveInvestment(input: {
+  id?: string
+  kind: InvestmentKind
+  bankId?: string | null
+  name: string
+  description?: string | null
+  amountCents: number
+  expectedEntry?: boolean
+  expectedCompetence?: string | null
+}) {
+  const name = input.name.trim()
+  if (!name) throw new FinanceError('Informe o nome do investimento.')
+  if (!Number.isInteger(input.amountCents) || input.amountCents < 0) {
+    throw new FinanceError('Informe um valor maior ou igual a zero.')
+  }
+  const description = clean(input.description)
+  let bankId: string | null = null
+  let expectedEntry = false
+  let expectedCompetence: string | null = null
+  if (input.kind === 'bank') {
+    bankId = input.bankId || null
+    if (!bankId) throw new FinanceError('Escolha o banco do investimento.')
+    const bank = await db.banks.get(bankId)
+    if (!bank || bank.active === false) throw new FinanceError('Escolha um banco ativo.')
+  } else if (input.expectedEntry) {
+    expectedEntry = true
+    expectedCompetence = input.expectedCompetence || null
+    if (!expectedCompetence || !/^\d{4}-\d{2}$/.test(expectedCompetence)) {
+      throw new FinanceError('Informe o mês previsto de entrada.')
+    }
+  }
+  const updatedAt = stamp()
+  const details = {
+    kind: input.kind,
+    bankId,
+    name,
+    description,
+    amountCents: input.amountCents,
+    expectedEntry,
+    expectedCompetence,
+    updatedAt,
+  }
+  if (input.id) {
+    const current = await db.investments.get(input.id)
+    if (!current) throw new FinanceError('Investimento não encontrado.')
+    await db.investments.update(input.id, details)
+    return input.id
+  }
+  const id = createId()
+  await db.investments.add({
+    id,
+    ...details,
+    createdAt: updatedAt,
+  })
+  return id
+}
+
+export async function deleteInvestment(id: string) {
+  await db.investments.delete(id)
+}
+
+export async function saveInvestmentGoal(input: { targetCents: number; targetDate: string }) {
+  if (!Number.isInteger(input.targetCents) || input.targetCents <= 0) {
+    throw new FinanceError('Informe uma meta maior que zero.')
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.targetDate)) throw new FinanceError('Informe a data da meta.')
+  const updatedAt = stamp()
+  const current = await db.investmentGoal.get('goal')
+  const goal: InvestmentGoal = {
+    id: 'goal',
+    targetCents: input.targetCents,
+    targetDate: input.targetDate,
+    updatedAt,
+  }
+  if (current) await db.investmentGoal.put(goal)
+  else await db.investmentGoal.add(goal)
+}
+
+export async function clearInvestmentGoal() {
+  await db.investmentGoal.delete('goal')
 }
 
 export async function saveBankAdjustment(input: { bankId: string; competence: string; amountCents: number }) {
@@ -1200,6 +1322,45 @@ export async function reverseSettlementById(id: string) {
   })
 }
 
+/** Move an expense onto a card invoice: open titles are paid on the card; paid ones are converted. */
+export async function settleTransactionOntoCard(transactionId: string, invoiceId: string) {
+  const parsed = parseInvoiceId(invoiceId)
+  if (!parsed) throw new FinanceError('Fatura inválida.')
+  const transaction = await db.transactions.get(transactionId)
+  if (!transaction || transaction.kind !== 'expense') {
+    throw new FinanceError('Só despesas podem ir para a fatura do cartão.')
+  }
+  const card = await db.creditCards.get(parsed.cardId)
+  if (!card || card.active === false) throw new FinanceError('Escolha um cartão ativo.')
+  const snapshot = await readSnapshot()
+  const invoice = projectInvoices(snapshot.purchases, snapshot.creditCards).find((item) => item.id === invoiceId)
+  if (!invoice) throw new FinanceError('Fatura não encontrada para esta competência.')
+  const bank = (await db.banks.toArray()).find((item) => item.cardIds.includes(card.id) && item.active !== false)
+  const purchaseDate = defaultPurchaseDateForInvoice(invoice.closingDate, card.closingDay)
+  const active = (await db.settlements.where('targetId').equals(transactionId).toArray()).filter(
+    (item) => item.targetType === 'transaction' && item.status === 'active',
+  )
+  for (const settlement of active) {
+    if (settlement.paymentMethod === 'cartao' && settlement.cardId === card.id) continue
+    await reverseSettlementById(settlement.id)
+  }
+  const remaining = (await db.settlements.where('targetId').equals(transactionId).toArray())
+    .filter((item) => item.targetType === 'transaction' && item.status === 'active')
+    .reduce((sum, item) => sum + item.amountCents, 0)
+  const pending = Math.max(0, transaction.amountCents - remaining)
+  if (pending <= 0) return
+  await addSettlement({
+    targetType: 'transaction',
+    targetId: transactionId,
+    amountCents: pending,
+    date: purchaseDate,
+    paymentMethod: 'cartao',
+    bankId: bank?.id ?? null,
+    cardId: card.id,
+    allowExcess: false,
+  })
+}
+
 export async function reverseSettlementAmount(targetType: Settlement['targetType'], targetId: string, amountCents: number) {
   if (!Number.isInteger(amountCents) || amountCents <= 0) throw new FinanceError('Informe um valor maior que zero.')
   const current = await db.settlements.where('targetId').equals(targetId).toArray()
@@ -1259,6 +1420,8 @@ export async function importBackup(raw: unknown) {
     if (data.bankTransfers.length) await db.bankTransfers.bulkAdd(data.bankTransfers)
     if (data.bankBalances.length) await db.bankBalances.bulkAdd(data.bankBalances)
     if (data.listOrders.length) await db.listOrders.bulkAdd(data.listOrders)
+    if ((data.investments ?? []).length) await db.investments.bulkAdd(data.investments)
+    if (data.investmentGoal) await db.investmentGoal.add(data.investmentGoal)
     await db.settings.add(data.settings)
   })
 }

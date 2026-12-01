@@ -180,6 +180,30 @@ export interface ListOrder {
   position: number
 }
 
+export type InvestmentKind = 'bank' | 'external'
+
+export interface InvestmentHolding {
+  id: string
+  kind: InvestmentKind
+  bankId: string | null
+  name: string
+  description: string | null
+  amountCents: number
+  /** External only: money not yet in hand, expected to arrive. */
+  expectedEntry?: boolean
+  /** Competence YYYY-MM when the expected entry should arrive. */
+  expectedCompetence?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface InvestmentGoal {
+  id: 'goal'
+  targetCents: number
+  targetDate: string
+  updatedAt: string
+}
+
 export interface AppSettings {
   id: 'app'
   schemaVersion: number
@@ -233,5 +257,7 @@ export interface BackupFile {
   bankTransfers: BankTransfer[]
   bankBalances: BankBalance[]
   listOrders: ListOrder[]
+  investments: InvestmentHolding[]
+  investmentGoal: InvestmentGoal | null
   settings: AppSettings
 }

@@ -110,6 +110,13 @@ export function isOpenItem(item: FlowItem) {
   return pendingCents(item.amountCents, item.settledCents) > 0
 }
 
+/** Titles fully settled on a card stay only on the invoice; partial/open ones stay in Contas a pagar. */
+export function isMonthListItem(item: FlowItem) {
+  if (item.source !== 'transaction') return true
+  const card = item.cardSettledCents ?? 0
+  return !(card > 0 && card >= item.amountCents)
+}
+
 export function displayOrder(items: FlowItem[], positions: ReadonlyMap<string, number>): FlowItem[] {
   const compare = (a: FlowItem, b: FlowItem) => {
     const left = positions.get(a.id)
