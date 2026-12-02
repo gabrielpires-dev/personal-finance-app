@@ -11,6 +11,7 @@ const collections = [
 
 export function emptyDatabase() {
   return {
+    revision: 0,
     categories: [],
     transactions: [],
     settlements: [],
@@ -60,5 +61,6 @@ export function normalizeDatabase(value) {
   else if (!isRecord(value.investmentGoal)) throw new Error('A meta de investimento precisa ser um objeto.')
   else next.investmentGoal = value.investmentGoal
   next.settings = value.settings ?? null
+  next.revision = typeof value.revision === 'number' && Number.isFinite(value.revision) ? value.revision : 0
   return next
 }

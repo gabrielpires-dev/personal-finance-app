@@ -1,6 +1,17 @@
 import Dexie from 'dexie'
 import { authFetch } from '@/auth/api'
-import { readFinanceDocument, usesFirebase, writeFinanceDocument } from '@/auth/firebase'
+import { isFinanceConflictError, readFinanceDocument, usesFirebase } from '@/auth/firebase'
+import {
+  clearFinanceCollections,
+  flushFinanceChanges,
+  loadFinanceCollections,
+  migrateMonolithToCollections,
+  type DirtyDelete,
+  type DirtyUpsert,
+  type FinanceCollection,
+} from '@/db/firestore-collections'
+
+const SYNC_CHANNEL = 'pf-finance-sync'
 
 export interface MemoryTable<T extends { id: string }> {
   toArray(): Promise<T[]>
@@ -23,6 +34,7 @@ export interface MemoryQuery<T> {
 }
 
 interface DatabaseFile {
+  revision?: number
   categories: unknown[]
   transactions: unknown[]
   settlements: unknown[]
@@ -40,14 +52,45 @@ interface DatabaseFile {
   settings: unknown
 }
 
+function notifyOtherTabs(revision: number) {
+  if (typeof BroadcastChannel === 'undefined') return
+  try {
+    const channel = new BroadcastChannel(SYNC_CHANNEL)
+    channel.postMessage({ type: 'saved', revision })
+    channel.close()
+  } catch {
+    // ignore
+  }
+}
+
+export function listenFinanceSync(onRemoteSave: (revision: number) => void) {
+  if (typeof BroadcastChannel === 'undefined') return () => undefined
+  const channel = new BroadcastChannel(SYNC_CHANNEL)
+  channel.onmessage = (event: MessageEvent<{ type?: string; revision?: number }>) => {
+    if (event.data?.type === 'saved' && typeof event.data.revision === 'number') {
+      onRemoteSave(event.data.revision)
+    }
+  }
+  return () => channel.close()
+}
+
 function copy<T>(row: T): T {
   return { ...row }
+}
+
+type Track = {
+  upsert: (collection: FinanceCollection, row: { id: string } & Record<string, unknown>) => void
+  remove: (collection: FinanceCollection, id: string) => void
 }
 
 class Table<T extends { id: string }> implements MemoryTable<T> {
   rows: T[] = []
 
-  constructor(private readonly touch: () => Promise<void>) {}
+  constructor(
+    private readonly collection: FinanceCollection,
+    private readonly track: Track,
+    private readonly touch: () => Promise<void>,
+  ) {}
 
   async toArray() {
     return this.list().map(copy)
@@ -66,10 +109,11 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   async add(row: T) {
     const rows = this.list()
     rows.push(copy(row))
+    this.track.upsert(this.collection, row as T & Record<string, unknown>)
     try {
       await this.touch()
     } catch (error) {
-      this.rows = rows.filter((item) => item.id !== row.id)
+      if (!isFinanceConflictError(error)) this.rows = rows.filter((item) => item.id !== row.id)
       throw error
     }
   }
@@ -79,10 +123,11 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
     if (!incoming.length) return
     const ids = new Set(incoming.map((item) => item.id))
     this.list().push(...incoming)
+    for (const row of incoming) this.track.upsert(this.collection, row as T & Record<string, unknown>)
     try {
       await this.touch()
     } catch (error) {
-      this.rows = this.list().filter((item) => !ids.has(item.id))
+      if (!isFinanceConflictError(error)) this.rows = this.list().filter((item) => !ids.has(item.id))
       throw error
     }
   }
@@ -92,10 +137,11 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
     if (!row) return
     const previous = copy(row)
     Object.assign(row, patch)
+    this.track.upsert(this.collection, row as T & Record<string, unknown>)
     try {
       await this.touch()
     } catch (error) {
-      Object.assign(row, previous)
+      if (!isFinanceConflictError(error)) Object.assign(row, previous)
       throw error
     }
   }
@@ -106,11 +152,14 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
     const previous = index === -1 ? null : copy(rows[index])
     if (index === -1) rows.push(copy(row))
     else rows[index] = copy(row)
+    this.track.upsert(this.collection, row as T & Record<string, unknown>)
     try {
       await this.touch()
     } catch (error) {
-      if (previous == null) this.rows = rows.filter((item) => item.id !== row.id)
-      else rows[index] = previous
+      if (!isFinanceConflictError(error)) {
+        if (previous == null) this.rows = rows.filter((item) => item.id !== row.id)
+        else rows[index] = previous
+      }
       throw error
     }
   }
@@ -120,10 +169,11 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
     const previous = rows.find((item) => item.id === id)
     this.rows = rows.filter((item) => item.id !== id)
     if (!previous) return
+    this.track.remove(this.collection, id)
     try {
       await this.touch()
     } catch (error) {
-      this.list().push(previous)
+      if (!isFinanceConflictError(error)) this.list().push(previous)
       throw error
     }
   }
@@ -133,7 +183,9 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   }
 
   async clear() {
+    const ids = this.list().map((item) => item.id)
     this.rows = []
+    for (const id of ids) this.track.remove(this.collection, id)
     await this.touch()
   }
 
@@ -142,7 +194,9 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
       toArray: async () => this.list().filter(predicate).map(copy),
       count: async () => this.list().filter(predicate).length,
       delete: async () => {
+        const removing = this.list().filter(predicate)
         this.rows = this.list().filter((item) => !predicate(item))
+        for (const row of removing) this.track.remove(this.collection, row.id)
         await this.touch()
       },
     }
@@ -155,33 +209,53 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   }
 }
 
-function table<T extends { id: string }>(touch: () => Promise<void>) {
-  return new Table<T>(touch)
+function table<T extends { id: string }>(collection: FinanceCollection, track: Track, touch: () => Promise<void>) {
+  return new Table<T>(collection, track, touch)
 }
 
 class FinanceDatabase {
   txDepth = 0
   hydrating = false
   opened = false
+  revision = 0
+  private store: 'monolith' | 'collections' = 'monolith'
+  private pendingUpserts = new Map<string, DirtyUpsert>()
+  private pendingDeletes = new Map<string, DirtyDelete>()
 
-  categories = table<import('@/domain/types').Category>(() => this.touch())
-  transactions = table<import('@/domain/types').Transaction>(() => this.touch())
-  settlements = table<import('@/domain/types').Settlement>(() => this.touch())
-  recurrences = table<import('@/domain/types').Recurrence>(() => this.touch())
-  creditCards = table<import('@/domain/types').CreditCard>(() => this.touch())
-  purchases = table<import('@/domain/types').CreditCardPurchase>(() => this.touch())
-  installmentGroups = table<import('@/domain/types').InstallmentGroup>(() => this.touch())
-  parties = table<import('@/domain/types').Party>(() => this.touch())
-  banks = table<import('@/domain/types').BankAccount>(() => this.touch())
-  bankTransfers = table<import('@/domain/types').BankTransfer>(() => this.touch())
-  bankBalances = table<import('@/domain/types').BankBalance>(() => this.touch())
-  listOrders = table<import('@/domain/types').ListOrder>(() => this.touch())
-  investments = table<import('@/domain/types').InvestmentHolding>(() => this.touch())
-  investmentGoal = table<import('@/domain/types').InvestmentGoal>(() => this.touch())
-  settings = table<import('@/domain/types').AppSettings>(() => this.touch())
+  private readonly track: Track = {
+    upsert: (collection, row) => {
+      if (this.hydrating) return
+      const key = `${collection}:${row.id}`
+      this.pendingDeletes.delete(key)
+      this.pendingUpserts.set(key, { collection, id: row.id, data: { ...row } })
+    },
+    remove: (collection, id) => {
+      if (this.hydrating) return
+      const key = `${collection}:${id}`
+      this.pendingUpserts.delete(key)
+      this.pendingDeletes.set(key, { collection, id })
+    },
+  }
 
-  private snapshot(): DatabaseFile {
+  categories = table<import('@/domain/types').Category>('categories', this.track, () => this.touch())
+  transactions = table<import('@/domain/types').Transaction>('transactions', this.track, () => this.touch())
+  settlements = table<import('@/domain/types').Settlement>('settlements', this.track, () => this.touch())
+  recurrences = table<import('@/domain/types').Recurrence>('recurrences', this.track, () => this.touch())
+  creditCards = table<import('@/domain/types').CreditCard>('creditCards', this.track, () => this.touch())
+  purchases = table<import('@/domain/types').CreditCardPurchase>('purchases', this.track, () => this.touch())
+  installmentGroups = table<import('@/domain/types').InstallmentGroup>('installmentGroups', this.track, () => this.touch())
+  parties = table<import('@/domain/types').Party>('parties', this.track, () => this.touch())
+  banks = table<import('@/domain/types').BankAccount>('banks', this.track, () => this.touch())
+  bankTransfers = table<import('@/domain/types').BankTransfer>('bankTransfers', this.track, () => this.touch())
+  bankBalances = table<import('@/domain/types').BankBalance>('bankBalances', this.track, () => this.touch())
+  listOrders = table<import('@/domain/types').ListOrder>('listOrders', this.track, () => this.touch())
+  investments = table<import('@/domain/types').InvestmentHolding>('investments', this.track, () => this.touch())
+  investmentGoal = table<import('@/domain/types').InvestmentGoal>('investmentGoal', this.track, () => this.touch())
+  settings = table<import('@/domain/types').AppSettings>('settings', this.track, () => this.touch())
+
+  snapshot(): DatabaseFile {
     return {
+      revision: this.revision,
       categories: this.categories.rows,
       transactions: this.transactions.rows,
       settlements: this.settlements.rows,
@@ -203,6 +277,9 @@ class FinanceDatabase {
   private restore(data: DatabaseFile) {
     const base = emptyDatabaseFile()
     const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : [])
+    this.revision = typeof data.revision === 'number' && Number.isFinite(data.revision) ? data.revision : 0
+    this.pendingUpserts.clear()
+    this.pendingDeletes.clear()
     this.categories.rows = list(data.categories ?? base.categories)
     this.transactions.rows = list(data.transactions ?? base.transactions)
     this.settlements.rows = list(data.settlements ?? base.settlements)
@@ -230,7 +307,27 @@ class FinanceDatabase {
   async save() {
     if (this.hydrating || this.txDepth > 0) return
     if (usesFirebase()) {
-      await writeFinanceDocument(this.snapshot())
+      if (this.store !== 'collections') {
+        throw new Error('O banco ainda não foi migrado para collections. Recarregue a página.')
+      }
+      const upserts = [...this.pendingUpserts.values()]
+      const deletes = [...this.pendingDeletes.values()]
+      if (!upserts.length && !deletes.length) return
+      try {
+        this.revision = await flushFinanceChanges({
+          expectedRevision: this.revision,
+          upserts,
+          deletes,
+        })
+        this.pendingUpserts.clear()
+        this.pendingDeletes.clear()
+        notifyOtherTabs(this.revision)
+      } catch (error) {
+        if (isFinanceConflictError(error)) {
+          await this.refreshFromServer()
+        }
+        throw error
+      }
       return
     }
     const response = await authFetch('/api/finance', {
@@ -242,6 +339,8 @@ class FinanceDatabase {
       const detail = await response.text()
       throw new Error(detail || 'Não foi possível gravar o banco no servidor.')
     }
+    this.pendingUpserts.clear()
+    this.pendingDeletes.clear()
   }
 
   /** Descarta o cache em memória e lê de novo do servidor. */
@@ -257,17 +356,24 @@ class FinanceDatabase {
     }
     try {
       if (usesFirebase()) {
-        const stored = await readFinanceDocument()
-        const data = (stored ?? emptyDatabaseFile()) as DatabaseFile
+        let data = await loadFinanceCollections()
+        if (!data) {
+          const monolith = (await readFinanceDocument()) ?? emptyDatabaseFile()
+          await migrateMonolithToCollections(monolith as Record<string, unknown>)
+          data = await loadFinanceCollections()
+        }
+        if (!data) throw new Error('Não foi possível carregar o banco do Firestore.')
+        this.store = 'collections'
         this.hydrating = true
         try {
-          this.restore(data)
+          this.restore(data as DatabaseFile)
           this.opened = true
         } finally {
           this.hydrating = false
         }
         return
       }
+      this.store = 'monolith'
       const response = await authFetch('/api/finance', { headers: { Accept: 'application/json' } })
       const type = response.headers.get('content-type') ?? ''
       if (!response.ok || !type.includes('application/json')) {
@@ -320,23 +426,41 @@ class FinanceDatabase {
       this.investmentGoal,
       this.settings,
     ]
-    for (const table of tables) {
-      if (!Array.isArray(table.rows)) table.rows = []
+    for (const item of tables) {
+      if (!Array.isArray(item.rows)) item.rows = []
     }
   }
 
   async transaction(_mode: string, _tables: unknown, action: () => Promise<void>) {
     this.txDepth += 1
     const backup = structuredClone(this.snapshot())
+    const upsertBackup = new Map(this.pendingUpserts)
+    const deleteBackup = new Map(this.pendingDeletes)
     try {
       await action()
     } catch (error) {
       this.restore(backup)
+      this.pendingUpserts = upsertBackup
+      this.pendingDeletes = deleteBackup
       throw error
     } finally {
       this.txDepth -= 1
     }
     if (this.txDepth === 0) await this.save()
+  }
+
+  /** Apaga todas as collections no Firestore e zera a memória (usado por limpar/importar). */
+  async clearAllFirebaseCollections() {
+    if (!usesFirebase()) return
+    await clearFinanceCollections()
+    this.hydrating = true
+    try {
+      this.restore(emptyDatabaseFile())
+      this.store = 'collections'
+      this.opened = true
+    } finally {
+      this.hydrating = false
+    }
   }
 }
 
@@ -344,6 +468,7 @@ export const db = new FinanceDatabase()
 
 function emptyDatabaseFile(): DatabaseFile {
   return {
+    revision: 0,
     categories: [],
     transactions: [],
     settlements: [],

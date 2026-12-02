@@ -1,9 +1,66 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /finance/{document} {
-      allow read, write: if request.auth != null
+    function isOwner() {
+      return request.auth != null
         && request.auth.token.email == '12213457611@users.personal-finance.app';
+    }
+
+    // Documento legado (JSON único) — ainda usado na migração.
+    match /finance/{document} {
+      allow read, write: if isOwner();
+    }
+
+    // Meta da store em collections (revisão / flag de migração).
+    match /finance_meta/{document} {
+      allow read, write: if isOwner();
+    }
+
+    // Um documento por registro.
+    match /finance_categories/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_transactions/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_settlements/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_recurrences/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_creditCards/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_purchases/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_installmentGroups/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_parties/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_banks/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_bankTransfers/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_bankBalances/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_listOrders/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_investments/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_investmentGoal/{document} {
+      allow read, write: if isOwner();
+    }
+    match /finance_settings/{document} {
+      allow read, write: if isOwner();
     }
   }
 }

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { usesFirebase } from '@/auth/firebase'
+import { isFinanceConflictError, usesFirebase } from '@/auth/firebase'
+import { listenFinanceSync } from '@/db/database'
 import { currentCompetence, isCompetence } from '@/domain/dates'
 import type { FinanceSnapshot } from '@/db/finance-repository'
 import * as finance from '@/db/finance-repository'
@@ -34,8 +35,10 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<FinanceSnapshot | null>(null)
   const locationRef = useRef(location)
   const navigateRef = useRef(navigate)
+  const competenceRef = useRef(competence)
   locationRef.current = location
   navigateRef.current = navigate
+  competenceRef.current = competence
 
   function goToCompetence(nextCompetence: string, replace = false) {
     const next = new URLSearchParams(locationRef.current.search)
@@ -47,7 +50,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   }
 
   async function reload() {
-    const data = await finance.loadFinance(competence)
+    const data = await finance.loadFinance(competenceRef.current)
     setSnapshot(data)
     const path = locationRef.current.pathname
     const onMonthRoute = path === '/' || path === '/mes'
@@ -55,10 +58,15 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     if (onMonthRoute && (!currentQuery || !isCompetence(currentQuery))) {
       const favorite = data.settings.favoriteCompetence
       const preferred = favorite && isCompetence(favorite) ? favorite : data.settings.lastCompetence
-      if (preferred && isCompetence(preferred) && preferred !== competence) {
+      if (preferred && isCompetence(preferred) && preferred !== competenceRef.current) {
         goToCompetence(preferred, true)
       }
     }
+  }
+
+  async function syncFromServer() {
+    if (usesFirebase()) await finance.refreshFromServer()
+    await reload()
   }
 
   useEffect(() => {
@@ -89,19 +97,45 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     }
   }, [competence])
 
+  useEffect(() => {
+    if (!usesFirebase()) return
+    function onVisible() {
+      if (document.visibilityState !== 'visible') return
+      void syncFromServer().catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    const stop = listenFinanceSync(() => {
+      void syncFromServer().catch(() => undefined)
+    })
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      stop()
+    }
+  }, [])
+
   function setCompetence(nextCompetence: string) {
     goToCompetence(nextCompetence)
-    void finance.rememberCompetence(nextCompetence)
+    void mutate(() => finance.rememberCompetence(nextCompetence)).catch(() => undefined)
   }
 
   async function mutate<T>(action: () => Promise<T>, success?: string) {
     setError(null)
-    const result = await action()
-    // Garante que a UI reflete o que ficou no servidor, não só a memória da aba.
-    if (usesFirebase()) await finance.refreshFromServer()
-    setSnapshot(await finance.loadFinance(competence))
-    if (success) setNotice(success)
-    return result
+    try {
+      const result = await action()
+      // Garante que a UI reflete o que ficou no servidor, não só a memória da aba.
+      if (usesFirebase()) await finance.refreshFromServer()
+      setSnapshot(await finance.loadFinance(competenceRef.current))
+      if (success) setNotice(success)
+      return result
+    } catch (reason) {
+      if (isFinanceConflictError(reason)) {
+        setSnapshot(await finance.loadFinance(competenceRef.current))
+        setError(reason.message)
+      }
+      throw reason
+    }
   }
 
   const value: FinanceContextValue = {

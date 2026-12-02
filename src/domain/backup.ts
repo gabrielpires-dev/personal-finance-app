@@ -166,6 +166,7 @@ export const backupSchema = z.object({
   app: z.literal('personal-finance'),
   schemaVersion: z.number().int(),
   exportedAt: z.string().min(1),
+  revision: z.number().int().nonnegative().optional(),
   categories: z.array(categorySchema),
   transactions: z.array(transactionSchema),
   settlements: z.array(settlementSchema),

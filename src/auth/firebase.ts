@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app'
 import { browserLocalPersistence, getAuth, onAuthStateChanged, setPersistence, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth'
-import { doc, getDoc, getDocFromServer, getFirestore, setDoc, type Firestore } from 'firebase/firestore'
+import { doc, getDoc, getDocFromServer, getFirestore, runTransaction, type Firestore } from 'firebase/firestore'
 import firebaseConfig from '@/data/firebase.json'
 
 const IDLE_MS = 30 * 24 * 60 * 60 * 1000
@@ -14,6 +14,17 @@ if (typeof localStorage !== 'undefined' && localStorage.getItem(unlockMark) !== 
 }
 const accountEmail = '12213457611@users.personal-finance.app'
 const lockMessage = 'Acesso bloqueado após 3 tentativas de senha.'
+
+export class FinanceConflictError extends Error {
+  constructor() {
+    super('Os dados foram alterados em outro aparelho ou aba. Atualizamos a tela com a versão mais nova — refaça a última alteração.')
+    this.name = 'FinanceConflictError'
+  }
+}
+
+export function isFinanceConflictError(error: unknown): error is FinanceConflictError {
+  return error instanceof FinanceConflictError || (error instanceof Error && error.name === 'FinanceConflictError')
+}
 
 export function usesFirebase() {
   return Boolean(firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId)
@@ -70,6 +81,19 @@ export async function loginWithFirebase(username: string, password: string) {
   }
 }
 
+function normalizeFinanceData(data: Record<string, unknown>) {
+  return {
+    ...data,
+    revision: typeof data.revision === 'number' && Number.isFinite(data.revision) ? data.revision : 0,
+    investments: Array.isArray(data.investments) ? data.investments : [],
+    investmentGoal: data.investmentGoal ?? null,
+    banks: Array.isArray(data.banks) ? data.banks : [],
+    bankTransfers: Array.isArray(data.bankTransfers) ? data.bankTransfers : [],
+    bankBalances: Array.isArray(data.bankBalances) ? data.bankBalances : [],
+    listOrders: Array.isArray(data.listOrders) ? data.listOrders : [],
+  }
+}
+
 export async function readFinanceDocument() {
   if (!firestore) return null
   const ref = doc(firestore, 'finance', 'database')
@@ -80,34 +104,32 @@ export async function readFinanceDocument() {
     snapshot = await getDoc(ref)
   }
   if (!snapshot.exists()) return null
-  const data = snapshot.data() as Record<string, unknown>
-  return {
-    ...data,
-    investments: Array.isArray(data.investments) ? data.investments : [],
-    investmentGoal: data.investmentGoal ?? null,
-    banks: Array.isArray(data.banks) ? data.banks : [],
-    bankTransfers: Array.isArray(data.bankTransfers) ? data.bankTransfers : [],
-    bankBalances: Array.isArray(data.bankBalances) ? data.bankBalances : [],
-    listOrders: Array.isArray(data.listOrders) ? data.listOrders : [],
-  }
+  return normalizeFinanceData(snapshot.data() as Record<string, unknown>)
 }
 
-export async function writeFinanceDocument(value: unknown) {
+/** Grava o documento inteiro só se a revisão local ainda for a do servidor (evita sobrescrever trabalho de outra aba/aparelho). */
+export async function writeFinanceDocument(value: unknown, expectedRevision: number) {
   if (!firestore) throw new Error('O Firestore ainda não está configurado.')
   const plain = JSON.parse(JSON.stringify(value)) as Record<string, unknown>
   if (!Array.isArray(plain.investments)) plain.investments = []
   if (!('investmentGoal' in plain)) plain.investmentGoal = null
   const ref = doc(firestore, 'finance', 'database')
-  await setDoc(ref, plain)
-  // Confirma que o servidor ficou com o mesmo payload (evita sucesso só em memória/cache).
-  const stored = await getDocFromServer(ref)
-  if (!stored.exists()) throw new Error('O Firestore não confirmou a gravação.')
-  const remote = stored.data() as Record<string, unknown>
-  const localCount = (plain.investments as unknown[]).length
-  const remoteCount = Array.isArray(remote.investments) ? remote.investments.length : -1
-  if (remoteCount !== localCount) {
-    throw new Error('Os investimentos não foram gravados no Firestore. Tente novamente.')
-  }
+  const baseRevision = Number.isFinite(expectedRevision) ? expectedRevision : 0
+
+  const nextRevision = await runTransaction(firestore, async (transaction) => {
+    const current = await transaction.get(ref)
+    const remoteRevision = current.exists()
+      ? Number((current.data() as Record<string, unknown>).revision ?? 0)
+      : 0
+    if (current.exists() && remoteRevision !== baseRevision) {
+      throw new FinanceConflictError()
+    }
+    const revision = remoteRevision + 1
+    transaction.set(ref, { ...plain, revision })
+    return revision
+  })
+
+  return nextRevision
 }
 
 function rememberFailure(count: number) {

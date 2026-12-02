@@ -33,6 +33,7 @@ import type {
   Settlement,
   Transaction,
 } from '@/domain/types'
+import { usesFirebase } from '@/auth/firebase'
 import { databaseTables, db } from './database'
 
 export class FinanceError extends Error {
@@ -1411,8 +1412,11 @@ export async function importBackup(raw: unknown) {
     throw new FinanceError(parsed.errors.join(' '))
   }
   const data = parsed.data
+  // No Firebase, limpa as collections no servidor antes de gravar o backup —
+  // evita milhares de deletes granulares e docs órfãos.
+  if (usesFirebase()) await db.clearAllFirebaseCollections()
   await db.transaction('rw', databaseTables, async () => {
-    await Promise.all(databaseTables.map((table) => table.clear()))
+    if (!usesFirebase()) await Promise.all(databaseTables.map((table) => table.clear()))
     await db.categories.bulkAdd(data.categories)
     await db.transactions.bulkAdd(data.transactions)
     await db.settlements.bulkAdd(data.settlements)
@@ -1584,9 +1588,13 @@ export async function clearDemoData() {
 }
 
 export async function clearAllData() {
-  await db.transaction('rw', databaseTables, async () => {
-    await Promise.all(databaseTables.map((table) => table.clear()))
-  })
+  if (usesFirebase()) {
+    await db.clearAllFirebaseCollections()
+  } else {
+    await db.transaction('rw', databaseTables, async () => {
+      await Promise.all(databaseTables.map((table) => table.clear()))
+    })
+  }
   await ensureSettings(todayISO().slice(0, 7))
   await ensureCategories()
 }
