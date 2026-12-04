@@ -824,7 +824,7 @@ function QuickAddRow({
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Data</span>
-          <IsoDateField value={date} onChange={setDate} aria-label="Data" className="h-10 text-sm" />
+          <IsoDateField value={date} onChange={setDate} initialMonth={competence} aria-label="Data" className="h-10 text-sm" />
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Valor</span>
@@ -980,7 +980,7 @@ function InvoiceQuickAdd({
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Data</span>
-          <IsoDateField value={date} onChange={setDate} aria-label="Data" className="h-10 text-sm" />
+          <IsoDateField value={date} onChange={setDate} initialMonth={invoice.competence} aria-label="Data" className="h-10 text-sm" />
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Valor</span>

@@ -14,18 +14,22 @@ export function CalendarDateField({
   value,
   onChange,
   minDate,
+  initialMonth,
   'aria-label': ariaLabel,
 }: {
   value: string
   onChange: (value: string) => void
   minDate?: string
+  /** Competência yyyy-MM — mês inicial quando ainda não há data. */
+  initialMonth?: string
   'aria-label': string
 }) {
   const labelId = useId()
   const fieldRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState(() => (parseBrDate(value) ?? minDate ?? todayISO()).slice(0, 7))
+  const fallbackMonth = initialMonth && /^\d{4}-\d{2}$/.test(initialMonth) ? initialMonth : todayISO().slice(0, 7)
+  const [view, setView] = useState(() => (parseBrDate(value) ?? minDate ?? fallbackMonth).slice(0, 7))
   const [box, setBox] = useState({ top: 0, left: 0, width: panelWidth })
 
   useLayoutEffect(() => {
@@ -81,7 +85,8 @@ export function CalendarDateField({
   })
 
   function openCalendar() {
-    setView((parseBrDate(value) ?? minDate ?? todayISO()).slice(0, 7))
+    const preferred = parseBrDate(value) ?? minDate ?? (initialMonth && /^\d{4}-\d{2}$/.test(initialMonth) ? `${initialMonth}-01` : null) ?? todayISO()
+    setView(preferred.slice(0, 7))
     setOpen(true)
   }
 

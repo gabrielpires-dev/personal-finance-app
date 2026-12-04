@@ -483,7 +483,13 @@ export function NewEntryPage() {
             error={errors.endDate}
           >
             {day ? (
-              <CalendarDateField value={endDate} onChange={setEndDate} minDate={dateFromMonthDay(month, day)} aria-label="Encerrar em" />
+              <CalendarDateField
+                value={endDate}
+                onChange={setEndDate}
+                minDate={dateFromMonthDay(month, day)}
+                initialMonth={month}
+                aria-label="Encerrar em"
+              />
             ) : (
               <LimitedSelect
                 value={endCompetence}

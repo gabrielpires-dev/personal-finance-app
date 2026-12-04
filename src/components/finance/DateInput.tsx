@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type InputHTMLAttr
 import { createPortal } from 'react-dom'
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
 import { competenceLabel } from '@/components/finance/CompetenceSwitcher'
-import { dateISO, daysInMonth, formatDateBR, isIsoDate, shiftCompetence, todayISO } from '@/domain/dates'
+import { dateISO, daysInMonth, formatDateBR, isCompetence, isIsoDate, shiftCompetence, todayISO } from '@/domain/dates'
 import { cn } from '@/lib/cn'
 
 const control = 'h-12 w-full rounded-xl border border-border bg-white px-3 text-base outline-none focus:border-primary'
@@ -67,6 +67,8 @@ export function IsoDateField({
   required,
   id,
   minDate,
+  /** Competência yyyy-MM — mês inicial do calendário quando ainda não há data. */
+  initialMonth,
   'aria-label': ariaLabel,
 }: {
   value?: string
@@ -77,6 +79,7 @@ export function IsoDateField({
   required?: boolean
   id?: string
   minDate?: string
+  initialMonth?: string
   'aria-label'?: string
 }) {
   const controlled = value !== undefined
@@ -86,7 +89,8 @@ export function IsoDateField({
   const [iso, setIso] = useState(() => value ?? defaultValue ?? '')
   const [text, setText] = useState(() => toDisplay(value ?? defaultValue ?? ''))
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState(() => (value || defaultValue || todayISO()).slice(0, 7))
+  const fallbackMonth = initialMonth && isCompetence(initialMonth) ? initialMonth : todayISO().slice(0, 7)
+  const [view, setView] = useState(() => (value || defaultValue || fallbackMonth).slice(0, 7))
   const [box, setBox] = useState({ top: 0, left: 0, width: panelWidth })
 
   useEffect(() => {
@@ -155,12 +159,20 @@ export function IsoDateField({
   }
 
   function openCalendar() {
-    setView((iso && isIsoDate(iso) ? iso : minDate ?? todayISO()).slice(0, 7))
+    const preferred =
+      iso && isIsoDate(iso)
+        ? iso.slice(0, 7)
+        : minDate && isIsoDate(minDate)
+          ? minDate.slice(0, 7)
+          : initialMonth && isCompetence(initialMonth)
+            ? initialMonth
+            : todayISO().slice(0, 7)
+    setView(preferred)
     setOpen(true)
   }
 
   const minMonth = minDate?.slice(0, 7)
-  const maxMonth = shiftCompetence(minMonth ?? todayISO().slice(0, 7), 96)
+  const maxMonth = shiftCompetence(minMonth ?? fallbackMonth, 96)
   const year = Number(view.slice(0, 4))
   const monthNumber = Number(view.slice(5))
   const selected = iso && isIsoDate(iso) ? iso : null
