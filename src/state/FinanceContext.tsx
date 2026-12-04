@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { isFinanceConflictError, usesFirebase } from '@/auth/firebase'
+import { usesFirebase } from '@/auth/firebase'
 import { listenFinanceSync } from '@/db/database'
 import { currentCompetence, isCompetence } from '@/domain/dates'
 import type { FinanceSnapshot } from '@/db/finance-repository'
@@ -36,6 +36,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const locationRef = useRef(location)
   const navigateRef = useRef(navigate)
   const competenceRef = useRef(competence)
+  const busyRef = useRef(0)
   locationRef.current = location
   navigateRef.current = navigate
   competenceRef.current = competence
@@ -99,18 +100,28 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!usesFirebase()) return
+    let syncing = false
+    async function softSync() {
+      if (syncing || busyRef.current > 0) return
+      syncing = true
+      try {
+        await syncFromServer()
+      } catch {
+        // sync em background não deve assustar o usuário
+      } finally {
+        syncing = false
+      }
+    }
     function onVisible() {
       if (document.visibilityState !== 'visible') return
-      void syncFromServer().catch(() => undefined)
+      void softSync()
     }
     document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', onVisible)
     const stop = listenFinanceSync(() => {
-      void syncFromServer().catch(() => undefined)
+      void softSync()
     })
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', onVisible)
       stop()
     }
   }, [])
@@ -122,19 +133,27 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   async function mutate<T>(action: () => Promise<T>, success?: string) {
     setError(null)
+    busyRef.current += 1
     try {
       const result = await action()
-      // Garante que a UI reflete o que ficou no servidor, não só a memória da aba.
-      if (usesFirebase()) await finance.refreshFromServer()
-      setSnapshot(await finance.loadFinance(competenceRef.current))
+      // Gravação já concluiu. Falha ao reler NÃO deve parecer “não salvou”.
+      try {
+        if (usesFirebase()) await finance.refreshFromServer()
+        setSnapshot(await finance.loadFinance(competenceRef.current))
+      } catch {
+        try {
+          setSnapshot(await finance.loadFinance(competenceRef.current))
+        } catch {
+          // mantém snapshot anterior
+        }
+      }
       if (success) setNotice(success)
       return result
     } catch (reason) {
-      if (isFinanceConflictError(reason)) {
-        setSnapshot(await finance.loadFinance(competenceRef.current))
-        setError(reason.message)
-      }
+      setError(reason instanceof Error ? reason.message : 'Não foi possível salvar.')
       throw reason
+    } finally {
+      busyRef.current -= 1
     }
   }
 

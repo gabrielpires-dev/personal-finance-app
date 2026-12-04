@@ -8,7 +8,7 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore'
-import { FinanceConflictError, firestore as firebaseDb } from '@/auth/firebase'
+import { firestore as firebaseDb } from '@/auth/firebase'
 
 /** Coleções tipadas — um doc por registro (e docs fixos para settings/meta/goal). */
 export const FINANCE_COLLECTIONS = [
@@ -200,12 +200,10 @@ export async function migrateMonolithToCollections(monolith: Record<string, unkn
 
 /**
  * Aplica só upserts/deletes pendentes e sobe a revisão do meta.
- * Se outra aba já avançou a revisão, lança FinanceConflictError.
- * Importante: grava só os docs sujos — uma aba atrasada não reescreve o banco inteiro.
- * Edits pequenos vão numa transaction atômica (meta + docs). Volumes grandes: meta primeiro + batches.
+ * Sem optimistic-lock global: com docs granulares, aba atrasada não sobrescreve o banco inteiro.
+ * A revisão só serve para outras abas saberem que precisam reler.
  */
 export async function flushFinanceChanges(input: {
-  expectedRevision: number
   upserts: DirtyUpsert[]
   deletes: DirtyDelete[]
 }) {
@@ -220,9 +218,6 @@ export async function flushFinanceChanges(input: {
         throw new Error('O banco em collections ainda não foi migrado.')
       }
       const remoteRevision = Number((metaSnap.data() as { revision?: number }).revision ?? 0)
-      if (remoteRevision !== input.expectedRevision) {
-        throw new FinanceConflictError()
-      }
       const revision = remoteRevision + 1
       for (const item of input.deletes) {
         transaction.delete(doc(db, collectionName(item.collection), item.id))
@@ -244,15 +239,24 @@ export async function flushFinanceChanges(input: {
     })
   }
 
-  const nextRevision = await runTransaction(db, async (transaction) => {
+  // Volumes grandes: grava os docs primeiro e só então sobe a revisão.
+  // Assim uma falha no meio não “confirma” meta sem os dados.
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
+  for (const item of input.deletes) {
+    ops.push((batch) => batch.delete(doc(db, collectionName(item.collection), item.id)))
+  }
+  for (const item of input.upserts) {
+    const data = plain({ ...item.data, id: item.id })
+    ops.push((batch) => batch.set(doc(db, collectionName(item.collection), item.id), data))
+  }
+  await commitBatches(db, ops)
+
+  return runTransaction(db, async (transaction) => {
     const metaSnap = await transaction.get(metaRef)
     if (!metaSnap.exists() || (metaSnap.data() as { store?: string }).store !== 'collections') {
       throw new Error('O banco em collections ainda não foi migrado.')
     }
     const remoteRevision = Number((metaSnap.data() as { revision?: number }).revision ?? 0)
-    if (remoteRevision !== input.expectedRevision) {
-      throw new FinanceConflictError()
-    }
     const revision = remoteRevision + 1
     transaction.set(
       metaRef,
@@ -265,17 +269,6 @@ export async function flushFinanceChanges(input: {
     )
     return revision
   })
-
-  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = []
-  for (const item of input.deletes) {
-    ops.push((batch) => batch.delete(doc(db, collectionName(item.collection), item.id)))
-  }
-  for (const item of input.upserts) {
-    const data = plain({ ...item.data, id: item.id })
-    ops.push((batch) => batch.set(doc(db, collectionName(item.collection), item.id), data))
-  }
-  await commitBatches(db, ops)
-  return nextRevision
 }
 
 export async function clearFinanceCollections() {

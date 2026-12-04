@@ -1,6 +1,6 @@
 import Dexie from 'dexie'
 import { authFetch } from '@/auth/api'
-import { isFinanceConflictError, readFinanceDocument, usesFirebase } from '@/auth/firebase'
+import { readFinanceDocument, usesFirebase } from '@/auth/firebase'
 import {
   clearFinanceCollections,
   flushFinanceChanges,
@@ -107,61 +107,35 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
   }
 
   async add(row: T) {
-    const rows = this.list()
-    rows.push(copy(row))
+    this.list().push(copy(row))
     this.track.upsert(this.collection, row as T & Record<string, unknown>)
-    try {
-      await this.touch()
-    } catch (error) {
-      if (!isFinanceConflictError(error)) this.rows = rows.filter((item) => item.id !== row.id)
-      throw error
-    }
+    // Em falha de rede mantém memória + pending alinhados para o próximo flush retentar.
+    await this.touch()
   }
 
   async bulkAdd(rows: T[]) {
     const incoming = (rows ?? []).map(copy)
     if (!incoming.length) return
-    const ids = new Set(incoming.map((item) => item.id))
     this.list().push(...incoming)
     for (const row of incoming) this.track.upsert(this.collection, row as T & Record<string, unknown>)
-    try {
-      await this.touch()
-    } catch (error) {
-      if (!isFinanceConflictError(error)) this.rows = this.list().filter((item) => !ids.has(item.id))
-      throw error
-    }
+    await this.touch()
   }
 
   async update(id: string, patch: Partial<T>) {
     const row = this.list().find((item) => item.id === id)
     if (!row) return
-    const previous = copy(row)
     Object.assign(row, patch)
     this.track.upsert(this.collection, row as T & Record<string, unknown>)
-    try {
-      await this.touch()
-    } catch (error) {
-      if (!isFinanceConflictError(error)) Object.assign(row, previous)
-      throw error
-    }
+    await this.touch()
   }
 
   async put(row: T) {
     const rows = this.list()
     const index = rows.findIndex((item) => item.id === row.id)
-    const previous = index === -1 ? null : copy(rows[index])
     if (index === -1) rows.push(copy(row))
     else rows[index] = copy(row)
     this.track.upsert(this.collection, row as T & Record<string, unknown>)
-    try {
-      await this.touch()
-    } catch (error) {
-      if (!isFinanceConflictError(error)) {
-        if (previous == null) this.rows = rows.filter((item) => item.id !== row.id)
-        else rows[index] = previous
-      }
-      throw error
-    }
+    await this.touch()
   }
 
   async delete(id: string) {
@@ -170,12 +144,7 @@ class Table<T extends { id: string }> implements MemoryTable<T> {
     this.rows = rows.filter((item) => item.id !== id)
     if (!previous) return
     this.track.remove(this.collection, id)
-    try {
-      await this.touch()
-    } catch (error) {
-      if (!isFinanceConflictError(error)) this.list().push(previous)
-      throw error
-    }
+    await this.touch()
   }
 
   async count() {
@@ -221,6 +190,9 @@ class FinanceDatabase {
   private store: 'monolith' | 'collections' = 'monolith'
   private pendingUpserts = new Map<string, DirtyUpsert>()
   private pendingDeletes = new Map<string, DirtyDelete>()
+  private saveQueue: Promise<void> = Promise.resolve()
+  private writeLock: Promise<void> = Promise.resolve()
+  private openPromise: Promise<void> | null = null
 
   private readonly track: Track = {
     upsert: (collection, row) => {
@@ -228,13 +200,46 @@ class FinanceDatabase {
       const key = `${collection}:${row.id}`
       this.pendingDeletes.delete(key)
       this.pendingUpserts.set(key, { collection, id: row.id, data: { ...row } })
+      this.rememberUnloadGuard()
     },
     remove: (collection, id) => {
       if (this.hydrating) return
       const key = `${collection}:${id}`
       this.pendingUpserts.delete(key)
       this.pendingDeletes.set(key, { collection, id })
+      this.rememberUnloadGuard()
     },
+  }
+
+  private rememberUnloadGuard() {
+    if (typeof window === 'undefined') return
+    if (this.pendingUpserts.size || this.pendingDeletes.size) {
+      window.onbeforeunload = (event) => {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    } else {
+      window.onbeforeunload = null
+    }
+  }
+
+  private async withWriteLock<T>(action: () => Promise<T>): Promise<T> {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const previous = this.writeLock
+    this.writeLock = previous.then(() => gate)
+    await previous
+    try {
+      return await action()
+    } finally {
+      release()
+    }
+  }
+
+  hasPendingWrites() {
+    return this.pendingUpserts.size > 0 || this.pendingDeletes.size > 0
   }
 
   categories = table<import('@/domain/types').Category>('categories', this.track, () => this.touch())
@@ -306,27 +311,35 @@ class FinanceDatabase {
 
   async save() {
     if (this.hydrating || this.txDepth > 0) return
+    const run = this.saveQueue.then(() => this.withWriteLock(() => this.flushPending()))
+    this.saveQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    await run
+  }
+
+  private async flushPending() {
+    if (this.hydrating || this.txDepth > 0) return
     if (usesFirebase()) {
       if (this.store !== 'collections') {
         throw new Error('O banco ainda não foi migrado para collections. Recarregue a página.')
       }
-      const upserts = [...this.pendingUpserts.values()]
-      const deletes = [...this.pendingDeletes.values()]
-      if (!upserts.length && !deletes.length) return
-      try {
+      while (this.pendingUpserts.size || this.pendingDeletes.size) {
+        const upsertEntries = [...this.pendingUpserts.entries()]
+        const deleteEntries = [...this.pendingDeletes.entries()]
         this.revision = await flushFinanceChanges({
-          expectedRevision: this.revision,
-          upserts,
-          deletes,
+          upserts: upsertEntries.map(([, value]) => value),
+          deletes: deleteEntries.map(([, value]) => value),
         })
-        this.pendingUpserts.clear()
-        this.pendingDeletes.clear()
-        notifyOtherTabs(this.revision)
-      } catch (error) {
-        if (isFinanceConflictError(error)) {
-          await this.refreshFromServer()
+        for (const [key, value] of upsertEntries) {
+          if (this.pendingUpserts.get(key) === value) this.pendingUpserts.delete(key)
         }
-        throw error
+        for (const [key, value] of deleteEntries) {
+          if (this.pendingDeletes.get(key) === value) this.pendingDeletes.delete(key)
+        }
+        this.rememberUnloadGuard()
+        notifyOtherTabs(this.revision)
       }
       return
     }
@@ -341,10 +354,19 @@ class FinanceDatabase {
     }
     this.pendingUpserts.clear()
     this.pendingDeletes.clear()
+    this.rememberUnloadGuard()
   }
 
-  /** Descarta o cache em memória e lê de novo do servidor. */
+  /** Descarta o cache em memória e lê de novo do servidor — nunca com pending não gravado. */
   async refreshFromServer() {
+    if (this.txDepth > 0 || this.hydrating) return
+    await this.saveQueue
+    if (this.hasPendingWrites()) {
+      await this.save()
+    }
+    if (this.hasPendingWrites()) {
+      throw new Error('Há alterações ainda não gravadas. Verifique a conexão e tente de novo.')
+    }
     this.opened = false
     await this.open()
   }
@@ -354,6 +376,19 @@ class FinanceDatabase {
       this.ensureRows()
       return
     }
+    if (this.openPromise) {
+      await this.openPromise
+      return
+    }
+    this.openPromise = this.openInternal()
+    try {
+      await this.openPromise
+    } finally {
+      this.openPromise = null
+    }
+  }
+
+  private async openInternal() {
     try {
       if (usesFirebase()) {
         let data = await loadFinanceCollections()
@@ -366,7 +401,13 @@ class FinanceDatabase {
         this.store = 'collections'
         this.hydrating = true
         try {
+          // Preserva pending se algo entrou durante o download (não deve acontecer com o lock).
+          const pendingUpserts = new Map(this.pendingUpserts)
+          const pendingDeletes = new Map(this.pendingDeletes)
           this.restore(data as DatabaseFile)
+          this.pendingUpserts = pendingUpserts
+          this.pendingDeletes = pendingDeletes
+          this.reapplyPendingToMemory()
           this.opened = true
         } finally {
           this.hydrating = false
@@ -408,6 +449,45 @@ class FinanceDatabase {
     }
   }
 
+  /** Reaplica pending em cima do snapshot do servidor (evita perder edição local). */
+  private reapplyPendingToMemory() {
+    for (const item of this.pendingDeletes.values()) {
+      const table = this.tableByCollection(item.collection)
+      if (!table) continue
+      table.rows = table.rows.filter((row) => row.id !== item.id)
+    }
+    for (const item of this.pendingUpserts.values()) {
+      const table = this.tableByCollection(item.collection)
+      if (!table) continue
+      const index = table.rows.findIndex((row) => row.id === item.id)
+      const row = { ...item.data, id: item.id }
+      if (index === -1) table.rows.push(row)
+      else table.rows[index] = row
+    }
+    this.rememberUnloadGuard()
+  }
+
+  private tableByCollection(collection: FinanceCollection): { rows: Array<{ id: string }> } {
+    const map: Record<FinanceCollection, { rows: Array<{ id: string }> }> = {
+      categories: this.categories as { rows: Array<{ id: string }> },
+      transactions: this.transactions as { rows: Array<{ id: string }> },
+      settlements: this.settlements as { rows: Array<{ id: string }> },
+      recurrences: this.recurrences as { rows: Array<{ id: string }> },
+      creditCards: this.creditCards as { rows: Array<{ id: string }> },
+      purchases: this.purchases as { rows: Array<{ id: string }> },
+      installmentGroups: this.installmentGroups as { rows: Array<{ id: string }> },
+      parties: this.parties as { rows: Array<{ id: string }> },
+      banks: this.banks as { rows: Array<{ id: string }> },
+      bankTransfers: this.bankTransfers as { rows: Array<{ id: string }> },
+      bankBalances: this.bankBalances as { rows: Array<{ id: string }> },
+      listOrders: this.listOrders as { rows: Array<{ id: string }> },
+      investments: this.investments as { rows: Array<{ id: string }> },
+      investmentGoal: this.investmentGoal as { rows: Array<{ id: string }> },
+      settings: this.settings as { rows: Array<{ id: string }> },
+    }
+    return map[collection]
+  }
+
   private ensureRows() {
     const tables = [
       this.categories,
@@ -432,21 +512,29 @@ class FinanceDatabase {
   }
 
   async transaction(_mode: string, _tables: unknown, action: () => Promise<void>) {
-    this.txDepth += 1
-    const backup = structuredClone(this.snapshot())
-    const upsertBackup = new Map(this.pendingUpserts)
-    const deleteBackup = new Map(this.pendingDeletes)
-    try {
-      await action()
-    } catch (error) {
-      this.restore(backup)
-      this.pendingUpserts = upsertBackup
-      this.pendingDeletes = deleteBackup
-      throw error
-    } finally {
-      this.txDepth -= 1
-    }
-    if (this.txDepth === 0) await this.save()
+    await this.withWriteLock(async () => {
+      this.txDepth += 1
+      const backup = structuredClone(this.snapshot())
+      const upsertBackup = new Map(this.pendingUpserts)
+      const deleteBackup = new Map(this.pendingDeletes)
+      try {
+        await action()
+      } catch (error) {
+        this.hydrating = true
+        try {
+          this.restore(backup)
+          this.pendingUpserts = upsertBackup
+          this.pendingDeletes = deleteBackup
+          this.rememberUnloadGuard()
+        } finally {
+          this.hydrating = false
+        }
+        throw error
+      } finally {
+        this.txDepth -= 1
+      }
+      if (this.txDepth === 0) await this.flushPending()
+    })
   }
 
   /** Apaga todas as collections no Firestore e zera a memória (usado por limpar/importar). */

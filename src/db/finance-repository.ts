@@ -188,7 +188,8 @@ async function ensureRecurrences(selectedCompetence: string) {
       ]
       for (const occurrence of missingOccurrences(recurrence, keys, ranges)) {
         purchaseDrafts.push({
-          id: createId(),
+          // ID estável: duas abas gerando a mesma ocorrência não duplicam o doc.
+          id: `recp:${recurrence.id}:${occurrence.occurrenceKey}`,
           cardId: recurrence.cardId,
           description: recurrence.description,
           categoryId: recurrence.categoryId,
@@ -214,7 +215,7 @@ async function ensureRecurrences(selectedCompetence: string) {
     ]
     for (const occurrence of missingOccurrences(recurrence, keys, ranges)) {
       drafts.push({
-        id: createId(),
+        id: `rect:${recurrence.id}:${occurrence.occurrenceKey}`,
         kind: recurrence.kind,
         description: recurrence.description,
         categoryId: recurrence.categoryId,
@@ -1402,8 +1403,14 @@ export async function reverseSettlementAmount(targetType: Settlement['targetType
 export async function exportBackup(): Promise<BackupFile> {
   const snapshot = await readSnapshot()
   const exportedAt = stamp()
-  await db.settings.update('app', { lastBackupAt: exportedAt })
-  return buildBackup({ ...snapshot, app: 'personal-finance', schemaVersion: SCHEMA_VERSION }, exportedAt)
+  const backup = buildBackup({ ...snapshot, app: 'personal-finance', schemaVersion: SCHEMA_VERSION }, exportedAt)
+  // Exporta primeiro; gravar lastBackupAt é best-effort (não bloqueia o download de segurança).
+  try {
+    await db.settings.update('app', { lastBackupAt: exportedAt })
+  } catch {
+    // ignore
+  }
+  return backup
 }
 
 export async function importBackup(raw: unknown) {
@@ -1412,11 +1419,10 @@ export async function importBackup(raw: unknown) {
     throw new FinanceError(parsed.errors.join(' '))
   }
   const data = parsed.data
-  // No Firebase, limpa as collections no servidor antes de gravar o backup —
-  // evita milhares de deletes granulares e docs órfãos.
-  if (usesFirebase()) await db.clearAllFirebaseCollections()
+  // Limpa só em memória + dirty (deletes/upserts). Nunca apaga o servidor antes do flush
+  // completar — senão uma falha no meio perde o banco antigo e o novo.
   await db.transaction('rw', databaseTables, async () => {
-    if (!usesFirebase()) await Promise.all(databaseTables.map((table) => table.clear()))
+    await Promise.all(databaseTables.map((table) => table.clear()))
     await db.categories.bulkAdd(data.categories)
     await db.transactions.bulkAdd(data.transactions)
     await db.settlements.bulkAdd(data.settlements)
