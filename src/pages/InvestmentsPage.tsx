@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { IsoDateField } from '@/components/finance/DateInput'
 import { currentCompetence, formatDateBR, shiftCompetence } from '@/domain/dates'
 import { institutionById } from '@/domain/institutions'
 import { investmentGoalProgress, investmentInHandTotal, investmentProjectedTotal, isExpectedEntry } from '@/domain/investments'
@@ -179,7 +180,7 @@ export function InvestmentsPage() {
               <MoneyInput value={goalAmount} onChange={setGoalAmount} aria-label="Valor da meta" />
             </Field>
             <Field label="Data">
-              <TextInput type="date" value={goalDate} onChange={(event) => setGoalDate(event.target.value)} required />
+              <IsoDateField value={goalDate} onChange={setGoalDate} required aria-label="Data da meta" />
             </Field>
             <div className="flex flex-wrap gap-2 sm:col-span-2">
               <Button type="submit">Salvar meta</Button>

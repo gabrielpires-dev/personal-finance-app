@@ -12,6 +12,7 @@ import { useFinance } from '@/state/FinanceContext'
 import { frequencyLabels, paymentChoices, paymentLabels, titleStatusLabel } from '@/lib/labels'
 import { Money } from './Money'
 import { MoneyInput } from './MoneyInput'
+import { IsoDateField } from '@/components/finance/DateInput'
 import { Button } from '@/components/ui/button'
 import { Field, SelectInput, TextArea, TextInput } from '@/components/ui/field'
 import { CategorySelect } from '@/components/finance/CategoryFields'
@@ -257,10 +258,10 @@ export function TitleDrawer({
                 </Field>
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Lançamento">
-                    <TextInput name="entryDate" type="date" defaultValue={transaction.entryDate} required />
+                    <IsoDateField name="entryDate" defaultValue={transaction.entryDate} required aria-label="Data de lançamento" />
                   </Field>
                   <Field label="Vencimento">
-                    <TextInput name="dueDate" type="date" defaultValue={transaction.dueDate} required />
+                    <IsoDateField name="dueDate" defaultValue={transaction.dueDate} required aria-label="Data de vencimento" />
                   </Field>
                 </div>
                 <Field label={transaction.kind === 'income' ? 'Cliente' : 'Estabelecimento'}>
@@ -466,7 +467,7 @@ export function TitleDrawer({
                   onCard={setSettleCard}
                 />
                 <Field label="Data">
-                  <TextInput type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+                  <IsoDateField value={date} onChange={setDate} required aria-label="Data da baixa" />
                 </Field>
                 <Field label="Observação">
                   <TextInput value={note} onChange={(event) => setNote(event.target.value)} />

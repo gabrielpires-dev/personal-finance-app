@@ -16,6 +16,7 @@ import { useFinance } from '@/state/FinanceContext'
 import { CompetenceSwitcher, useMonthSlide } from '@/components/finance/CompetenceSwitcher'
 import { Money } from '@/components/finance/Money'
 import { MoneyInput } from '@/components/finance/MoneyInput'
+import { IsoDateField } from '@/components/finance/DateInput'
 import { PartySelect } from '@/components/finance/PartySelect'
 import { TitleDrawer } from '@/components/finance/TitleDrawer'
 import { SettlementDetails, settlementPreset } from '@/components/finance/SettlementDetails'
@@ -823,12 +824,7 @@ function QuickAddRow({
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Data</span>
-          <input
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className="h-10 w-full rounded-xl border border-border bg-white px-3 text-sm outline-none focus:border-primary"
-          />
+          <IsoDateField value={date} onChange={setDate} aria-label="Data" className="h-10 text-sm" />
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Valor</span>
@@ -984,12 +980,7 @@ function InvoiceQuickAdd({
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Data</span>
-          <input
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className="h-10 w-full rounded-xl border border-border bg-white px-3 text-sm outline-none focus:border-primary"
-          />
+          <IsoDateField value={date} onChange={setDate} aria-label="Data" className="h-10 text-sm" />
         </label>
         <label className="block min-w-0">
           <span className="mb-1 block text-xs font-semibold text-muted-foreground">Valor</span>
